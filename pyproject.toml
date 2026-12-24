@@ -44,8 +44,17 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.0.2",
+    "pytest-cov==7.1.0",
     # Pinned: formatting output is version-sensitive, so an unpinned floor lets a
     # newer ruff reformat code CI has already accepted. laurigates/claude-plugins
     # pins the same version on its pre-commit and CI surfaces.
     "ruff==0.15.8",
 ]
+
+[tool.coverage.run]
+source = ["git_repo_agent"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 40
+show_missing = true
