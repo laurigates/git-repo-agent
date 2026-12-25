@@ -20,9 +20,9 @@ htmlcov/
 # Editor / OS
 .DS_Store
 .idea/
-.vscode/*
-!.vscode/settings.json
-!.vscode/extensions.json
+**/.vscode/*
+!/.vscode/settings.json
+!/.vscode/extensions.json
 
 # Claude Code runtime state (managed by /configure:gitignore)
 .claude/worktrees/
