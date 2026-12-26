@@ -23,9 +23,7 @@ Invoke the bundled script; it walks the tree, writes the updated manifest, and
 emits a structured summary:
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/scripts/workspace-scan.sh" \
-  --project-dir "$(pwd)" \
-  --max-depth 4 $ARGUMENTS
+bash "${CLAUDE_SKILL_DIR}/scripts/workspace-scan.sh" $ARGUMENTS
 ```
 
 The script:
@@ -59,4 +57,4 @@ recompute derived statuses for any portfolio FRs that use `implemented_by`.
   script replaces `children[]` wholesale — verify expected workspaces still
   appear.
 - Commit the updated manifest with a conventional commit:
-  `chore(blueprint-plugin): refresh workspaces registry`.
+  `chore(blueprint): refresh workspaces registry`.

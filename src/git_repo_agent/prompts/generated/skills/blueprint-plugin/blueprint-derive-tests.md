@@ -12,25 +12,25 @@ Execute this test regression plan derivation workflow:
 
 ### Step 1: Verify prerequisites
 
-Check context values above:
+Check the values in [Context](#context):
 
 1. If git repository is empty → Error: "This directory is not a git repository. Run from project root."
 2. If total commits = "0" → Error: "Repository has no commit history."
 3. If Blueprint initialized is empty → Ask user: "Blueprint not initialized. Initialize now (Recommended) or continue without manifest tracking?"
-   - If "Initialize now" → Use Task tool to invoke `/blueprint:init`, then continue
-   - If "Continue without" → Skip manifest updates in Step 7
+   - If "Initialize now" → Use the Skill tool to run `/blueprint:init`, then continue
+   - If "Continue without" → Skip manifest updates in Step 6
 
 
 ### Step 2: Determine analysis scope
 
 Parse `$ARGUMENTS` for `--quick`, `--since`, and `--scope`:
 
-1. If `--quick` → scope = last 50 commits
-2. If `--since DATE` → scope = commits from DATE to now
-3. If `--scope AREA` → filter commits to those with scope matching AREA or touching files in AREA directory
-4. Otherwise → scope = last 200 commits
-
-Store scope parameters for git log commands in subsequent steps.
+| Argument | Helper flag (Step 4) | Commits analyzed |
+|---|---|---|
+| `--quick` | `--limit 50` | Last 50 |
+| `--since DATE` | `--since DATE` | From DATE to now, no cap |
+| `--scope AREA` | `--scope AREA` | Of those, the ones whose conventional scope is AREA or that touch a file under a directory named AREA |
+| none | none | Last 200 |
 
 
 ### Step 3: Detect test infrastructure
@@ -44,47 +44,44 @@ Scan for test framework and conventions:
    - `*_test.rs`, `tests/` directory (Rust)
    - `*_test.go` (Go)
 3. Map source directories to test directories (e.g., `src/` → `tests/`, `src/` → `src/__tests__/`)
-4. Record framework, naming pattern, and directory mapping for Step 5
+4. Record framework, naming pattern, and directory mapping for the TRP (Step 5)
 
 If no test framework detected → Warn user, continue with file-based detection only.
 
 
 ### Step 4: Classify commits and detect coverage gaps
 
-Run the helper. It owns the deterministic core: classifying `fix:`/`feat:`
-commits from `git log`, detecting whether each commit carried an inline
-test-file change (`git show --name-only`), and assigning a severity via the
-fixed matrix (`fix:` + no inline test → CRITICAL; `feat:` + no inline test →
-MEDIUM; any commit shipping a test → COVERED). Pass `--limit` to cap the scan
-(default 200; pass `--limit 50` for `--quick`):
+Run the helper with the flags from Step 2. It owns the deterministic core:
+classifying `fix:`/`feat:` commits, detecting whether each commit changed a test
+file, and assigning a severity via the fixed matrix (`fix:` + no test file →
+CRITICAL; `feat:` + no test file → MEDIUM; any commit shipping a test → COVERED).
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/scripts/blueprint-derive-tests.sh" --home-dir "$HOME" --project-dir "$(pwd)"
+bash "${CLAUDE_SKILL_DIR}/scripts/blueprint-derive-tests.sh"
 ```
 
 Parse `STATUS=` and `ISSUES:` from the output. `FIX_COMMITS`/`FEAT_COMMITS` are
 the classification counts; `GAPS_CRITICAL`/`GAPS_MEDIUM`/`GAPS_TOTAL` are the
 coverage gaps; each `coverage_gap` issue carries `SHA=`, `TYPE=`, `SEVERITY=`,
-and `SUBJECT=` for the TRP table. `STATUS=ERROR` means at least one CRITICAL
-(untested fix) gap.
+and `SUBJECT=` for the TRP table. `COMMITS_SCANNED`/`DATE_RANGE` fill the TRP
+header. `STATUS=ERROR` (exit 1) means at least one CRITICAL (untested fix) gap.
 
 The script's inline-test detection and base severity (CRITICAL/MEDIUM) are the
 deterministic floor. When you need the finer High/Low tiers, nearby-test-commit
 softening, or the per-language source-to-test mapping, apply the modifiers from
 [REFERENCE.md](REFERENCE.md#severity-classification) and the mapping rules in
-[REFERENCE.md](REFERENCE.md#test-to-source-mapping). For `--since`/`--scope`
-filtering, narrow the git scope with the commands in
-[REFERENCE.md](REFERENCE.md#scope-filtered-analysis) before reading the gap set.
+[REFERENCE.md](REFERENCE.md#test-to-source-mapping).
 
 
-### Step 6: Generate TRP document
+### Step 5: Generate TRP document
 
 TRPs live at the **top level** under `docs/trps/` — not `docs/blueprint/trps/`. This matches the sibling derive-* skills' top-level layout. Never write TRPs under `docs/blueprint/`; that path is reserved for blueprint machinery.
 
 1. Create output directory: `mkdir -p docs/trps`
-2. Determine TRP ID:
-   - If manifest exists, read `id_registry.last_trp`, increment by 1
-   - Otherwise start at `TRP-001`
+2. Determine the TRP ID with
+   `bash "${CLAUDE_SKILL_DIR}/../../scripts/blueprint-next-id.sh" --kind TRP`:
+   max(`id_registry.last_trp`, highest TRP id on disk) + 1, `TRP-001` when
+   neither exists
 3. Generate slug from scope or date range (e.g., `regression-gaps-2024-q3`)
 4. Write TRP document to `docs/trps/{slug}.md` using template from [REFERENCE.md](REFERENCE.md#trp-document-template)
 
@@ -96,23 +93,17 @@ Include in the document:
 - Suggested test type per gap (see [REFERENCE.md](REFERENCE.md#suggested-test-types))
 
 
-### Step 7: Update manifest
+### Step 6: Update manifest
 
 If Blueprint is initialized:
 
-1. Update `id_registry.last_trp` with the new TRP number
-2. Register the document in `id_registry.documents`:
-   ```json
-   {
-     "TRP-NNN": {
-       "path": "docs/trps/{slug}.md",
-       "title": "{TRP title}",
-       "status": "Active",
-       "created": "{date}"
-     }
-   }
+1. The PostToolUse hook registers the new TRP in `id_registry` when the file is
+   written. To register it without the hook, run the same engine (`id_registry`
+   is derived from frontmatter, so never edit it by hand):
+   ```bash
+   bash "${CLAUDE_SKILL_DIR}/../../scripts/blueprint-autorun.sh" --registry-reconcile
    ```
-3. Update task registry:
+2. Update task registry:
    ```bash
    jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
      --arg sha "$(git rev-parse HEAD 2>/dev/null)" \
@@ -120,15 +111,14 @@ If Blueprint is initialized:
      --argjson gaps "{gaps_found}" \
      '.task_registry["derive-tests"].last_completed_at = $now |
       .task_registry["derive-tests"].last_result = "success" |
-      .task_registry["derive-tests"].stats.runs_total = ((.task_registry["derive-tests"].stats.runs_total // 0) + 1) |
       .task_registry["derive-tests"].stats.items_processed = $analyzed |
       .task_registry["derive-tests"].stats.items_created = $gaps |
       .task_registry["derive-tests"].context.commits_analyzed_up_to = $sha' \
-     docs/blueprint/manifest.json > tmp.json && mv tmp.json docs/blueprint/manifest.json
+     docs/blueprint/manifest.json > docs/blueprint/manifest.json.tmp && mv docs/blueprint/manifest.json.tmp docs/blueprint/manifest.json
    ```
 
 
-### Step 8: Report results and suggest next actions
+### Step 7: Report results and suggest next actions
 
 Print summary:
 
@@ -402,11 +392,11 @@ Then: {expected behavior after the fix}
 ```bash
 
 # Fix commits with files changed (compact)
-git log --format="%H|%ai|%s" {scope} | \
-  grep -E "^\w+\|.*\|fix(\(.*\))?:" | \
-  while IFS='|' read sha date subject; do
-    files=$(git diff-tree --no-commit-id --name-only -r "$sha" | tr '\n' ',')
-    echo "$sha|$date|$subject|$files"
+git log --format="%H|%cs|%s" --max-count=200 | \
+  grep -E '^[a-f0-9]+\|[0-9-]+\|fix(\([^)]*\))?!?:' | \
+  while IFS='|' read -r sha day subject; do
+    files=$(git show --name-only --format= "$sha" | tr '\n' ',')
+    echo "$sha|$day|$subject|$files"
   done
 ```
 
@@ -416,8 +406,8 @@ git log --format="%H|%ai|%s" {scope} | \
 ```bash
 
 # Returns non-empty if commit touches test files
-git diff-tree --no-commit-id --name-only -r {SHA} | \
-  grep -E "(test|spec|_test\.|\.test\.)" || true
+git show --name-only --format= {SHA} | \
+  grep -E '(^|/)(tests?|spec|__tests__|e2e)/|(^|/)test_|[._-](test|tests|spec)\.|(Test|Tests|Spec)\.' || true
 ```
 
 
@@ -426,13 +416,13 @@ git diff-tree --no-commit-id --name-only -r {SHA} | \
 ```bash
 
 # TypeScript/JavaScript
-source_name=$(basename "$file" | sed 's/\.\(ts\|tsx\|js\|jsx\)$//')
-find . -name "${source_name}.test.*" -o -name "${source_name}.spec.*" 2>/dev/null
+source_name=$(basename "$file" | sed -E 's/\.(tsx?|jsx?)$//')
+find . -path ./node_modules -prune -o \( -name "${source_name}.test.*" -o -name "${source_name}.spec.*" \) -print
 
 
 # Python
 source_name=$(basename "$file" .py)
-find . -name "test_${source_name}.py" -o -name "${source_name}_test.py" 2>/dev/null
+find . -path ./.venv -prune -o \( -name "test_${source_name}.py" -o -name "${source_name}_test.py" \) -print
 
 
 # Go
@@ -446,21 +436,8 @@ find . -name "${source_name}_test.go" 2>/dev/null
 ```bash
 
 # Check 5 commits after a given SHA for test-related changes
-git log --format="%H %s" {SHA}~1..{SHA}~6 2>/dev/null | \
+git log --reverse --format="%H %s" {SHA}..HEAD | head -5 | \
   grep -iE "test(\(.*\))?:|add.*test|test.*for" || true
-```
-
-
-### Scope-filtered analysis
-
-```bash
-
-# Filter commits by scope
-git log --format="%H %s" {scope} | grep -E "^\w+ \w+\({AREA}\)"
-
-
-# Filter commits by file path
-git log --format="%H %s" {scope} -- "{AREA}/"
 ```
 
 
