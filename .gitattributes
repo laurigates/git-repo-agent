@@ -1,0 +1,5 @@
+# Text files are stored and checked out with LF.
+* text=auto eol=lf
+
+# Generated: collapsed in diffs, left out of language stats.
+src/git_repo_agent/prompts/generated/** linguist-generated
