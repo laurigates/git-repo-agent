@@ -2,7 +2,7 @@
 default:
     @just --list
 
-# Lint, tests with coverage and the compiled-prompt check, as in CI
+# Lint and tests with coverage as in CI, plus the compiled-prompt check
 check: lint coverage prompts-check
 
 # Run the tests

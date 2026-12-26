@@ -30,7 +30,7 @@ step. To regenerate locally from a sibling `claude-plugins` checkout:
 
 ```bash
 uv run python scripts/compile_prompts.py        # regenerate
-uv run python scripts/compile_prompts.py --check # verify up to date (CI)
+uv run python scripts/compile_prompts.py --check # verify up to date (just check)
 ```
 
 ## Releasing
