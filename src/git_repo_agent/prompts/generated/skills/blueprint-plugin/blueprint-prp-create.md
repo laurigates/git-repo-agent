@@ -52,30 +52,33 @@ Use WebSearch/WebFetch as needed. Create or update curated rule entries if neede
 
 ### Step 4: Generate PRP document ID and structure
 
-Generate next PRP ID from manifest:
-- Extract `id_registry.last_prp` from manifest.json
-- Next ID = last_prp + 1 (format: `PRP-NNN`)
+Take the next PRP ID from the "Next PRP ID" line in [Context](#context), or run
+`bash "${CLAUDE_SKILL_DIR}/../../scripts/blueprint-next-id.sh" --kind PRP`. It is
+max(`id_registry.last_prp`, highest PRP id on disk) + 1 in `PRP-NNN` form, so a
+PRP pulled in since the last registry update is not assigned again.
 
 Create `docs/prps/[feature-name].md` with frontmatter and sections (see [REFERENCE.md](REFERENCE.md#prp-structure)).
 
 
 ### Step 5: Draft PRP content with research findings
 
-Fill all required sections (see [REFERENCE.md](REFERENCE.md#prp-sections)):
+Fill all required sections (see [REFERENCE.md](REFERENCE.md#prp-structure)):
 
-1. **Goal & Why**: One-sentence goal, business justification, target users, priority
-2. **Success Criteria**: Specific, testable acceptance criteria with metrics
-3. **Context**:
+1. **Context Framing**: One-sentence goal, business justification, target users, priority
+2. **AI Documentation**:
    - Documentation references (URLs with specific sections)
    - Curated rule references (links to `.claude/rules/` library/pattern entries)
    - **Codebase Intelligence**: File paths, code snippets with line numbers, patterns to follow
    - **Known Gotchas**: Critical warnings with mitigations
-4. **Implementation Blueprint**:
+3. **Implementation Blueprint**:
    - Architecture decision with rationale
    - Task breakdown (Required / Deferred / Nice-to-Have categories)
    - Order of implementation
-5. **TDD Requirements**: Test strategy and critical test cases
-6. **Validation Gates**: Executable commands (linting, type-checking, tests, coverage)
+4. **Test Strategy**: Test levels and critical test cases
+5. **Validation Gates**: Executable commands (linting, type-checking, tests, coverage)
+6. **Success Criteria**: Specific, testable acceptance criteria with metrics
+
+Keep these six headings as written: `/blueprint:prp-execute` is blocked when one is missing.
 
 **Critical**: All tasks must be explicitly categorized (see [REFERENCE.md](REFERENCE.md#task-categorization)).
 
@@ -91,7 +94,7 @@ Rate each dimension 1-10:
 | **Gotchas Documented** | Are all known pitfalls documented with mitigations? |
 | **Validation Coverage** | Are all validation gates with executable commands? |
 
-Calculate overall score as average of dimensions. Target: 7+ for execution, 9+ for subagent delegation.
+The overall score is the average of the dimensions, rounded down to a whole number (`8/10`, never `8.5/10`: the schema and the readiness hook reject a decimal). Target: 7+ for execution, 9+ for subagent delegation.
 
 If score < 7 → Return to Steps 2-3 to fill gaps.
 
@@ -107,7 +110,11 @@ Verify checklist (see [REFERENCE.md](REFERENCE.md#review-checklist)):
 - [ ] Validation commands are copy-pasteable
 - [ ] Confidence score is honest
 
-Update `docs/blueprint/manifest.json` ID registry with new PRP entry.
+The PostToolUse hook registers the new PRP in the manifest's `id_registry` when the file is written. To register it without the hook, run the same engine (`id_registry` is derived from frontmatter, so never edit it by hand):
+
+```bash
+bash "${CLAUDE_SKILL_DIR}/../../scripts/blueprint-autorun.sh" --registry-reconcile
+```
 
 
 ### Step 8: Report PRP and prompt for next action
@@ -140,24 +147,34 @@ Reference material for PRP document structure, section templates, task categoriz
 
 ## PRP Structure
 
-```markdown
+The frontmatter follows `schemas/prp.schema.json`. The six `## ` headings
+`Context Framing`, `AI Documentation`, `Implementation Blueprint`,
+`Test Strategy`, `Validation Gates` and `Success Criteria` are fixed:
+`hooks/check-prp-readiness.sh` blocks `/blueprint:prp-execute` when one is
+missing or renamed.
+
+````markdown
 ---
 id: PRP-NNN
 created: YYYY-MM-DD
 modified: YYYY-MM-DD
-status: Draft | Ready | Executed
-implements: [PRD-NNN] or []
-relates-to: [ADR-NNNN] or []
-github-issues: []
-confidence: X/10
+reviewed: YYYY-MM-DD
+status: draft
+confidence: N/10
+domain: [kebab-case area, e.g. authentication]
+implements: []      # e.g. [PRD-001]
+relates-to: []      # e.g. [ADR-0003]
+github-issues: []   # e.g. [42]
 ---
 
 
 # Feature Name
 
 
-## Goal & Why
+## Context Framing
 
+
+### Goal
 [One sentence goal]
 
 
@@ -173,12 +190,7 @@ confidence: X/10
 [P0/P1/P2 - impact and urgency]
 
 
-## Success Criteria
-
-- [ ] Criterion 1: [Specific, testable condition]
-- [ ] Criterion 2: [Specific, testable condition]
-- [ ] Criterion 3: [Performance baseline with metric]
-- [ ] Criterion 4: [Security requirement]
+## AI Documentation
 
 
 ### Documentation References
@@ -255,10 +267,10 @@ confidence: X/10
 7. Add request logging middleware
 
 
-## TDD Requirements
+## Test Strategy
 
 
-### Test Strategy
+### Test Levels
 - **Unit tests**: Logic and error handling
 - **Integration tests**: API endpoints with database
 - **E2E tests**: User flows (if applicable)
@@ -319,6 +331,25 @@ npm run test:coverage  # Expected: >= 80% line coverage
 ```bash
 npm audit  # Expected: No vulnerabilities
 ```
+
+
+## Success Criteria
+
+- [ ] Criterion 1: [Specific, testable condition]
+- [ ] Criterion 2: [Specific, testable condition]
+- [ ] Criterion 3: [Performance baseline with metric]
+- [ ] Criterion 4: [Security requirement]
+````
+
+
+### Field Values
+
+| Field | Value |
+|-------|-------|
+| `status` | `draft` while the score is under 7, `ready` from 7 up; `/blueprint:prp-execute` sets `in-progress` and `complete` |
+| `confidence` | A whole number, as `8/10` or `8`. Both the schema and the readiness hook reject a decimal |
+| `domain` | Lowercase kebab-case, the vocabulary ADRs use |
+| `.claude/rules/*.md` references | Name only files that exist: the readiness hook blocks on a missing one |
 
 
 ## Task Categorization
@@ -420,7 +451,7 @@ Rate each dimension 1-10:
 
 
 ### Overall Score Calculation
-Average of all 4 dimensions.
+Average of all 4 dimensions, rounded down to a whole number (8.5 → `8/10`).
 
 **Decision Rules**:
 - **9-10**: Ready for AI subagent execution (full autonomy)
@@ -434,8 +465,13 @@ If you discover new patterns during research, create curated rule entries (via `
 
 **Location**: `$RULES_DIR/lib-[library-name].md` or `$RULES_DIR/[pattern-name].md`, where `$RULES_DIR` is `structure.generated_rules_path` from the manifest (default `.claude/rules/`)
 
-**Format**:
+**Format** ([/blueprint:curate-docs](../blueprint-curate-docs/REFERENCE.md#template) has the full template):
 ```markdown
+---
+paths:
+  - "[glob of the files that use it]"
+---
+
 
 # [Library Name] - [Pattern Name]
 

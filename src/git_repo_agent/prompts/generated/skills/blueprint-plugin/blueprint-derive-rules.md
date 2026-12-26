@@ -33,15 +33,20 @@ Use `$RULES_DIR` for all subsequent reads/writes and conflict checks. Hand-writt
 
 ### Step 2: Analyze git history quality
 
-1. Calculate total commits in scope
-2. Calculate conventional commits percentage
-3. Report quality: Higher % = higher confidence in extracted rules
-4. Parse `--since` and `--scope` flags to determine analysis range
+1. Turn the flags into `git log` arguments: `--since DATE` → `--since=DATE`; `--scope SCOPE` → keep subjects with `(SCOPE)` and commits touching a directory of that name
+2. Count the commits in range, and the conventional ones among them:
+
+   ```bash
+   git rev-list --count HEAD
+   git rev-list --count -E --grep='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]*\))?!?: ' HEAD
+   ```
+
+3. Report the percentage: a higher one means higher confidence in extracted rules
 
 
 ### Step 3: Extract decision-bearing commits
 
-Use parallel agents to analyze git history efficiently (see [REFERENCE.md](REFERENCE.md#git-analysis)):
+Use parallel agents to analyze git history efficiently (see [REFERENCE.md](REFERENCE.md#git-analysis-patterns)):
 
 - **Agent 1**: Analyze `refactor:` commits for code style patterns
 - **Agent 2**: Analyze `fix:` commits for repeated issue types
@@ -55,7 +60,7 @@ Consolidate findings by domain (code-style, testing, api-design, etc.), chronolo
 
 When multiple commits address the same topic:
 
-1. Detect conflicts using pattern matching: `git log --format="%H|%ai|%s" | grep "{topic}"`
+1. Detect conflicts using pattern matching: `git log -i --grep="{topic}" --format="%h %cs %s"` (newest first)
 2. Apply resolution strategy:
    - **Newer overrides older**: Latest decision wins
    - **Higher frequency wins**: If 5 commits say X and 1 says Y, X wins
@@ -71,7 +76,7 @@ For each decision, generate rule file using template from [REFERENCE.md](REFEREN
 1. Extract source commit, date, type
 2. Determine confidence level (High/Medium/Low based on commit frequency and clarity)
 3. Generate actionable rule statement
-4. Include code examples from commit diffs
+4. Include code examples from commit diffs (`git show {sha}`)
 5. Reference any superseded earlier decisions
 6. **REQUIRED: scope every generated rule via `paths:` frontmatter unless the rule genuinely applies everywhere.** Rules without `paths:` load on every session and pollute context for unrelated work. Pick `paths:` from the source signal:
 
@@ -101,28 +106,34 @@ Check for conflicts with existing rules **only under `$RULES_DIR`** (never the p
 3. Document conflict resolution in rule file
 
 
-### Step 7: Update task registry
+### Step 7: Register the rules and update the task registry
 
-Update the task registry entry in `docs/blueprint/manifest.json`:
+Register the files written in this run, so `/blueprint:sync` can detect edits to them. `git-history` marks them as not derived from PRDs:
+
+```bash
+bash "${CLAUDE_SKILL_DIR}/../../scripts/register-generated-rules.sh" --source git-history \
+  code-style.md testing-standards.md
+```
+
+Then update the task registry entry in `docs/blueprint/manifest.json`, replacing the two `0`s with the commits analyzed and the rules derived:
 
 ```bash
 jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg sha "$(git rev-parse HEAD 2>/dev/null)" \
-  --argjson processed "${COMMITS_ANALYZED:-0}" \
-  --argjson created "${RULES_DERIVED:-0}" \
+  --argjson processed 0 \
+  --argjson created 0 \
   '.task_registry["derive-rules"].last_completed_at = $now |
    .task_registry["derive-rules"].last_result = "success" |
    .task_registry["derive-rules"].context.commits_analyzed_up_to = $sha |
-   .task_registry["derive-rules"].stats.runs_total = ((.task_registry["derive-rules"].stats.runs_total // 0) + 1) |
    .task_registry["derive-rules"].stats.items_processed = $processed |
    .task_registry["derive-rules"].stats.items_created = $created' \
-  docs/blueprint/manifest.json > tmp.json && mv tmp.json docs/blueprint/manifest.json
+  docs/blueprint/manifest.json > docs/blueprint/manifest.json.tmp && mv docs/blueprint/manifest.json.tmp docs/blueprint/manifest.json
 ```
 
 
-### Step 8: Update manifest and report
+### Step 8: Update timestamp and report
 
-1. Update `docs/blueprint/manifest.json` with derived rules metadata: timestamp, commits analyzed, rules generated, source commits
+1. Set `updated_at` in `docs/blueprint/manifest.json`. Counts are already in the task registry (Step 7); add no other key ([why](REFERENCE.md#manifest-format))
 2. Generate completion report showing:
    - Commits analyzed (count and date range)
    - Conventional commits percentage
@@ -155,19 +166,17 @@ Reference material for git analysis patterns, rule templates, and conflict resol
 
 ### Extraction Commands
 
+Add the range arguments from the skill's Step 2 (for example `--since=2024-01-01`) to
+each command. `--grep` searches the whole message, body included.
+
 **Extract decision-bearing commits:**
 ```bash
-git log --format="%H|%s|%b" {scope} | grep -E "(always|never|must|should|prefer|avoid|instead of|replaced|switched|adopted|dropped)"
+git log -E -i --grep='\b(always|never|must|should|prefer|avoid|instead of|replaced|switched|adopted|dropped)\b' --format="%h %cs %s"
 ```
 
 **Group by domain:**
 ```bash
-git log --oneline --format="%s" {scope} | sed 's/^[a-z]*(\([^)]*\)).*/\1/' | sort | uniq -c | sort -rn
-```
-
-**Detect conflicts (same topic):**
-```bash
-git log --format="%H|%ai|%s" | grep -i "{topic}" | sort -t'|' -k2 -r
+git log --format="%s" | sed -nE 's/^[a-z]+\(([^)]*)\).*/\1/p' | sort | uniq -c | sort -rn
 ```
 
 
@@ -263,7 +272,7 @@ Generate separate rule files by category. Every category has a default `paths:` 
 ### Detection
 Find commits addressing same topic:
 ```bash
-git log --format="%H|%ai|%s" | grep -i "{topic}" | sort -t'|' -k2 -r
+git log -i --grep="{topic}" --format="%h %cs %s"
 ```
 
 
@@ -308,33 +317,10 @@ Rate confidence based on:
 
 ## Manifest Format
 
-```json
-{
-  "derived_rules": {
-    "last_derived_at": "ISO-8601-timestamp",
-    "commits_analyzed": N,
-    "conventional_commits_percentage": 85,
-    "rules_generated": N,
-    "rules_by_category": {
-      "code-style": N,
-      "testing-standards": N,
-      "api-conventions": N,
-      "error-handling": N,
-      "dependencies": N,
-      "security-practices": N
-    },
-    "source_commits": [
-      {
-        "sha": "{sha}",
-        "date": "ISO-8601",
-        "type": "refactor|fix|feat|chore",
-        "message": "commit message",
-        "rule_generated": "code-style.md"
-      }
-    ]
-  }
-}
-```
+Commit and rule counts go to `task_registry["derive-rules"]`, written by Step 7 of
+the skill, and source commits to each rule file. The manifest schema is closed: a
+`derived_rules` block, or statistics keys inside `generated.rules` (a map keyed by
+rule filename), make the manifest invalid.
 
 
 ## Tips
