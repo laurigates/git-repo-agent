@@ -15,13 +15,13 @@ git-repo-agent covers the full repository lifecycle:
 
 ```bash
 # Run without installing
-uvx git-repo-agent --help
+uvx --from git+https://github.com/laurigates/git-repo-agent git-repo-agent --help
 
 # Install as a global tool
-uv tool install git-repo-agent
+uv tool install git+https://github.com/laurigates/git-repo-agent
 
 # Or with pipx
-pipx install git-repo-agent
+pipx install git+https://github.com/laurigates/git-repo-agent
 ```
 
 From a source checkout:
