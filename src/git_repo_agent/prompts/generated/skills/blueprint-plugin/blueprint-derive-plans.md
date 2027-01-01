@@ -12,12 +12,12 @@ Execute this retroactive documentation generation workflow:
 
 ### Step 1: Verify prerequisites
 
-Check context values above:
+Check the values in [Context](#context):
 
-1. If git repository = "NO" → Error: "This directory is not a git repository. Run from project root."
-2. If total commits = "0" → Error: "Repository has no commit history"
-3. If Blueprint initialized = "NO" → Ask user: "Blueprint not initialized. Initialize now (Recommended) or minimal import only?"
-   - If "Initialize now" → Use Task tool to invoke `/blueprint:init`, then continue with this step 1
+1. If "Git repository" is empty → Error: "This directory is not a git repository. Run from project root."
+2. If "Total commits" is empty or 0 → Error: "Repository has no commit history"
+3. If "Blueprint initialized" is empty → Ask user: "Blueprint not initialized. Initialize now (Recommended) or minimal import only?"
+   - If "Initialize now" → Run `/blueprint:init` with the Skill tool, then continue with this step 1
    - If "Minimal import only" → Create minimal directory structure: `mkdir -p docs/prds docs/adrs docs/prps`
 
 
@@ -25,15 +25,15 @@ Check context values above:
 
 Parse `$ARGUMENTS` for `--quick` or `--since`:
 
-1. If `--quick` flag present → scope = last 50 commits
-2. If `--since DATE` present → scope = commits from DATE to now
+1. If `--quick` flag present → scope = last 50 commits (`-n 50`)
+2. If `--since DATE` present → scope = commits from DATE to now (`--since=DATE`)
 3. Otherwise → Present options to user:
    - Quick scan (last 50 commits)
    - Standard analysis (last 200 commits)
    - Full history analysis (all commits)
    - Custom date range
 
-Use selected scope for all subsequent git analysis.
+Use the selected scope for all subsequent git analysis: `{scope}` in a command stands for its `git log` arguments (`-n 50`, `-n 200`, `--since=DATE`), and is left out for the full history.
 
 
 ### Step 3: Analyze git history quality
@@ -41,7 +41,7 @@ Use selected scope for all subsequent git analysis.
 For commits in scope, calculate:
 
 1. Count total commits: `git log --oneline {scope} | wc -l`
-2. Count conventional commits: `git log --format="%s" {scope} | grep -cE "^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)\(?.*\)?:" || echo 0`
+2. Count conventional commits: `git log --format="%s" {scope} | grep -cE "^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]*\))?!?:"` (prints `0` when none match)
 3. Calculate percentage and assign quality score (see [REFERENCE.md](REFERENCE.md#git-quality-scoring))
 
 Report: "Git history quality: {score}/10 ({percentage}% conventional commits)"
@@ -76,7 +76,7 @@ Ask for clarifications via `report to orchestrator`. For the full question templ
 1. **Project purpose** (if not clear from README): present the inferred description for confirmation, or report to the orchestrator to provide one
 2. **Target users**: developers, end users, or both — steers the PRD's framing
 3. **Project phase**: MVP / active development / maintenance / planning major changes — sets feature-vs-stability emphasis
-4. **Stakeholders**: scale (solo / small team / larger org / OSS community) → drives the depth of the PRD's stakeholder matrix (see [REFERENCE.md](REFERENCE.md#stakeholders--personas))
+4. **Stakeholders**: scale (solo / small team / larger org / OSS community) → drives the depth of the PRD's stakeholder matrix (see [REFERENCE.md](REFERENCE.md#prd-template))
 5. **Feature confirmation**: present {N} features extracted from git for review/prioritization
 6. **Architecture rationale**: for each identified decision, ask the main driver
 7. **Generation confirmation**: show the summary below and ask if ready to generate
@@ -95,23 +95,34 @@ Create directory structure: `mkdir -p docs/prds docs/adrs docs/prps`
 
 For each document type, use templates and patterns from :
 
+Every document starts with YAML frontmatter on line 1, as its template shows: a
+file without it fails the schema check. Take PRD and PRP ids from
+`bash "${CLAUDE_SKILL_DIR}/../../scripts/blueprint-next-id.sh" --kind PRD` (or
+`PRP`), one call per document, after the previous one is written. An ADR takes
+the next free `NNNN` in `docs/adrs/`.
+
 1. **Generate PRD** as `docs/prds/project-overview.md`
    - Use sections and structure from REFERENCE.md
    - Include extracted features with priorities and sources
    - Mark sections with confidence scores
 
 2. **Generate ADRs** as `docs/adrs/{NNNN}-{title}.md` (one per decision)
-   - Use ADR template from REFERENCE.md
+   - Start from the five-section template
+     [templates/adr-template.md](../../templates/adr-template.md) (Context, Decision,
+     Consequences, Options Considered, Related ADRs), filled as described in
+     REFERENCE.md § ADR Template
    - Include git evidence (commit SHA, date, files changed)
    - Mark with confidence score
-   - **Conflict & supersede check**: after writing the ADRs, run
-     `/blueprint:adr-relationships` to detect same-domain conflicts and
+   - **Conflict & supersede check**: after writing the ADRs, load the
+     `adr-relationships` skill (not a slash command) to detect same-domain conflicts and
      `/blueprint:adr-validate` to enforce bidirectional supersede consistency.
      Do not re-implement conflict scoring here — those skills own it.
 
 3. **Create ADR index** at `docs/adrs/README.md`
-   - Table of all ADRs with status and dates
-   - Link to MADR template for new ADRs
+   - `cp "${CLAUDE_SKILL_DIR}/../../templates/adr-readme.md" docs/adrs/README.md`
+     when there is none; the index table comes from `/blueprint:adr-validate` Step 2c, which adds it between markers
+   - Point new ADRs at blueprint-plugin's `templates/adr-template.md`
+     (the five-section template), not MADR
 
 4. **Generate PRPs** as `docs/prps/{feature}.md` (one per future work item)
    - Use PRP template from REFERENCE.md
@@ -119,9 +130,9 @@ For each document type, use templates and patterns from :
    - Suggest implementation based on codebase patterns
 
 
-### Step 8: Update manifest and report results
+### Step 8: Update manifest
 
-1. Update `docs/blueprint/manifest.json` with import metadata: timestamp, commits analyzed, confidence scores, generated artifacts
+Update `docs/blueprint/manifest.json` as in [REFERENCE.md](REFERENCE.md#manifest-update-format): `updated_at` and the `structure` flags only. Counts go to the task registry in Step 9. Skip Steps 8 and 9's manifest writes for a minimal import, which has no manifest.
 
 
 ### Step 8.5: Offer GitHub issues for generated docs (optional)
@@ -133,42 +144,18 @@ the `gh issue create` command. When the user accepts:
 
 1. Create the issue with title `[{PRD-NNN}] {Project Name}`.
 2. Add the issue number to the doc's `github-issues` frontmatter.
-3. Record it in the manifest `id_registry` (`documents[ID].github_issues` and the `github_issues` map).
+3. Register it: `bash "${CLAUDE_SKILL_DIR}/../../scripts/blueprint-autorun.sh" --registry-reconcile` derives the manifest `id_registry` from frontmatter, so never edit it by hand.
 
 Skip silently when no `gh` remote is configured or the user declines.
 
 
-### Step 9: Update task registry
+### Step 9: Update task registry and report
 
-Update the task registry entry in `docs/blueprint/manifest.json`:
+1. Run the `jq` update in [REFERENCE.md](REFERENCE.md#task-registry-update) on `docs/blueprint/manifest.json`.
 
-```bash
-jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --arg sha "$(git rev-parse HEAD 2>/dev/null)" \
-  --argjson analyzed "${COMMITS_ANALYZED:-0}" \
-  --argjson created "${DOCS_GENERATED:-0}" \
-  '.task_registry["derive-plans"].last_completed_at = $now |
-   .task_registry["derive-plans"].last_result = "success" |
-   .task_registry["derive-plans"].context.commits_analyzed_up_to = $sha |
-   .task_registry["derive-plans"].context.commits_analyzed_count = $analyzed |
-   .task_registry["derive-plans"].stats.runs_total = ((.task_registry["derive-plans"].stats.runs_total // 0) + 1) |
-   .task_registry["derive-plans"].stats.items_processed = $analyzed |
-   .task_registry["derive-plans"].stats.items_created = $created' \
-  docs/blueprint/manifest.json > tmp.json && mv tmp.json docs/blueprint/manifest.json
-```
+2. Create summary report: [REFERENCE.md](REFERENCE.md#summary-report-format).
 
-2. Create summary report showing:
-   - Commits analyzed with date range
-   - Git quality score
-   - Documents generated (PRD, ADR count, PRP count)
-   - Sections needing review (confidence < 7)
-   - Recommended next steps
-
-3. Prompt user for next action:
-   - Review and refine documents
-   - Generate project rules from PRD
-   - Generate workflow commands
-   - Exit (documents saved)
+3. Prompt user for next action: [REFERENCE.md](REFERENCE.md#next-action-prompt).
 
 
 # blueprint-derive-plans REFERENCE
@@ -196,8 +183,8 @@ Determine quality score based on conventional commit percentage:
 ```bash
 
 # Extract feature boundaries from conventional commit scopes
-git log --oneline --format="%s" {scope} | grep -oE "^\w+\(([^)]+)\)" | \
-  sed 's/.*(\([^)]*\)).*/\1/' | sort | uniq -c | sort -rn | head -20
+git log --format="%s" {scope} | sed -nE 's/^[a-z]+\(([^)]+)\)!?:.*/\1/p' | \
+  sort | uniq -c | sort -rn | head -20
 ```
 
 For each scope with 3+ commits, record:
@@ -264,12 +251,26 @@ git log --oneline {tag1}..{tag2} | head -10
 
 ### PRD Template
 
+The frontmatter passes `schemas/prd.schema.json`, whose status enum is `Draft`,
+`Proposed`, `Active`, `Completed`, `Deprecated`. `Active` suits a PRD for
+features that already ship.
+
 ```markdown
+---
+id: PRD-{NNN}
+title: "{Project Name}"
+status: Active
+created: {YYYY-MM-DD}
+modified: {YYYY-MM-DD}
+relates-to: []
+github-issues: []
+---
+
 
 # {Project Name} - Product Requirements Document
 
-**Created**: {date}
-**Status**: Retroactive (Generated from history)
+Retroactive: generated from history.
+
 **Version**: {latest_tag or "1.0"}
 **Import Confidence**: {overall_score}/10
 
@@ -430,43 +431,58 @@ larger org / OSS → full matrix):
 
 ### ADR Template
 
+Start every generated ADR from blueprint-plugin's five-section template,
+[templates/adr-template.md](../../templates/adr-template.md): Context, Decision,
+Consequences, Options Considered, Related ADRs. Its frontmatter passes
+`schemas/adr.schema.json`, which requires the first three sections and leaves
+the last two optional (ADR-0023). The template is what gives a new ADR the
+optional pair; no validator checks for them. A retroactive ADR fills it like
+this (`status: Accepted`, because the schema's status enum has no
+"Retroactive" value):
+
 ```markdown
+---
+id: ADR-{number}
+status: Accepted
+created: {commit_date}
+modified: {today}
+domain: {domain}
+---
+
 
 # ADR-{number}: {Decision Title}
 
-**Date**: {commit_date}
-**Status**: Accepted (Retroactive)
-**Confidence**: {score}/10
+Retroactive: identified from git history. **Confidence**: {score}/10
 
 
-## Decision Drivers
+## Decision
 
-- {driver from user input or inferred}
-- {driver 2}
-
-
-## Considered Options
-
-1. **{Current choice}** - The implemented solution
-2. **{Alternative 1}** - Common alternative for this type of decision
-3. **{Alternative 2}** - Another common alternative
+"{Current choice}" because {user-provided rationale or "rationale needs documentation"}.
 
 
-## Decision Outcome
-
-**Chosen option**: "{Current choice}" because {user-provided rationale or "rationale needs documentation"}.
+## Consequences
 
 
-### Positive Consequences
+### Positive
 
 - {inferred benefit from implementation}
-- {benefit 2}
 
 
-### Negative Consequences
+### Negative
 
-- {known tradeoff if any}
-- {limitation if any}
+- {known tradeoff or limitation, if any}
+
+
+## Options Considered
+
+1. **{Current choice}** - The implemented solution
+2. **{Alternative 1}** - Common alternative for this type of decision (inferred)
+3. **{Alternative 2}** - Another common alternative (inferred)
+
+
+## Related ADRs
+
+- {ADRs in the same domain, or "None"}
 
 
 ## Evidence
@@ -482,44 +498,45 @@ larger org / OSS → full matrix):
 ```
 
 
-### ADR Index Template
+### ADR Index
 
-```markdown
-
-# Architecture Decision Records
-
-This directory contains Architecture Decision Records (ADRs) documenting significant technical decisions.
-
-**Note**: These ADRs were retroactively generated from git history. Review and enhance rationale sections as needed.
-
-
-## Index
-
-| ADR | Title | Status | Date | Confidence |
-|-----|-------|--------|------|------------|
-| [0001](0001-{title}.md) | {title} | Accepted | {date} | {score}/10 |
-| [0002](0002-{title}.md) | {title} | Accepted | {date} | {score}/10 |
-
-
-## Template
-
-New ADRs should follow the [MADR template](https://adr.github.io/madr/).
-```
+`docs/adrs/README.md` starts from blueprint-plugin's `templates/adr-readme.md`
+(lifecycle, listing command, "Proposed ADRs" backlog). `/blueprint:adr-validate`
+then adds the index table in a marked block and keeps it current.
 
 
 ### PRP Template
 
+The frontmatter passes `schemas/prp.schema.json`, and the six `## ` headings are
+the ones `/blueprint:prp-execute` requires. `confidence` is a whole number; a
+suggested PRP usually scores under 7, which keeps it from being executed before
+`/blueprint:prp-create` fills it in.
+
 ```markdown
+---
+id: PRP-{NNN}
+status: draft
+created: {YYYY-MM-DD}
+modified: {YYYY-MM-DD}
+reviewed: {YYYY-MM-DD}
+confidence: {score}/10
+domain: {domain}
+implements:
+  - PRD-{NNN}
+relates-to: []
+github-issues: []
+---
+
 
 # PRP: {Feature/Task Name}
 
-**Created**: {date}
-**Status**: Suggested
 **Source**: {TODO|Issue|Analysis}
-**Confidence**: {score}/10
 
 
-## Goal
+## Context Framing
+
+
+### Goal
 
 {Extracted from TODO comment, issue title, or analysis}
 
@@ -536,6 +553,9 @@ New ADRs should follow the [MADR template](https://adr.github.io/madr/).
 - Text: "{original_text}"
 
 
+## AI Documentation
+
+
 ### Codebase Intelligence
 
 {From Explore agent - related code, patterns to follow}
@@ -548,19 +568,27 @@ New ADRs should follow the [MADR template](https://adr.github.io/madr/).
 | {identified concern} | {impact} | {suggested approach} |
 
 
-## Suggested Implementation
+## Implementation Blueprint
 
 {Basic outline based on similar features in codebase}
 
 
-## TDD Requirements
+## Test Strategy
 
 {Template based on project testing patterns}
 
-
-### Test Strategy
 - Unit tests: {what to test}
 - Integration tests: {if applicable}
+
+
+## Validation Gates
+
+{Lint, type-check and test commands detected in the project}
+
+
+## Success Criteria
+
+- [ ] {Testable condition, or "Needs clarification"}
 
 ---
 
@@ -573,42 +601,49 @@ New ADRs should follow the [MADR template](https://adr.github.io/madr/).
 
 ```json
 {
-  "format_version": "3.0.0",
   "updated_at": "{ISO timestamp}",
   "structure": {
     "has_prds": true,
     "has_adrs": true,
     "has_prps": true
-  },
-  "import_metadata": {
-    "imported_at": "{ISO timestamp}",
-    "commits_analyzed": {count},
-    "date_range": ["{start}", "{end}"],
-    "git_quality_score": {score},
-    "features_extracted": {count},
-    "decisions_identified": {count},
-    "future_work_suggested": {count},
-    "overall_confidence": {score}
-  },
-  "generated_artifacts": [
-    {
-      "type": "prd",
-      "file": "docs/prds/project-overview.md",
-      "confidence": {score},
-      "source": "import"
-    },
-    {
-      "type": "adr",
-      "file": "docs/adrs/0001-{title}.md",
-      "confidence": {score},
-      "source": "import"
-    }
-  ]
+  }
 }
+```
+
+Set only these keys and leave `format_version` as it is. The import's commit
+counts go to the task registry ([Task Registry Update](#task-registry-update)) and each document's metadata to its own
+frontmatter, from which `id_registry` is reconciled. The manifest schema is
+closed: an extra top-level key such as `import_metadata` or
+`generated_artifacts` makes the manifest invalid.
+
+
+## Task Registry Update
+
+Step 9 updates the task registry entry in `docs/blueprint/manifest.json`. Replace the two `0`s with the commits analyzed and the documents generated:
+
+```bash
+jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg sha "$(git rev-parse HEAD 2>/dev/null)" \
+  --argjson analyzed 0 \
+  --argjson created 0 \
+  '.task_registry["derive-plans"].last_completed_at = $now |
+   .task_registry["derive-plans"].last_result = "success" |
+   .task_registry["derive-plans"].context.commits_analyzed_up_to = $sha |
+   .task_registry["derive-plans"].context.commits_analyzed_count = $analyzed |
+   .task_registry["derive-plans"].stats.items_processed = $analyzed |
+   .task_registry["derive-plans"].stats.items_created = $created' \
+  docs/blueprint/manifest.json > docs/blueprint/manifest.json.tmp && mv docs/blueprint/manifest.json.tmp docs/blueprint/manifest.json
 ```
 
 
 ## Summary Report Format
+
+The Step 9 summary report shows:
+   - Commits analyzed with date range
+   - Git quality score
+   - Documents generated (PRD, ADR count, PRP count)
+   - Sections needing review (confidence < 7)
+   - Recommended next steps
 
 ```
 Blueprint Import Complete!
@@ -640,11 +675,15 @@ PRPs: {N} future work items suggested
 **Next Steps**
 1. Review documents marked "needs clarification"
 2. Run `/blueprint:generate-rules` to create implementation patterns
-3. Run `/blueprint:generate-commands` for workflow automation
 ```
 
 
 ## Next Action Prompt
+
+Step 9 next-action options:
+   - Review and refine documents
+   - Generate project rules from PRD
+   - Exit (documents saved)
 
 After completion, prompt the user with:
 
@@ -655,8 +694,6 @@ options:
     description: "Go through items marked 'needs clarification'"
   - label: "Generate project rules"
     description: "Run /blueprint:generate-rules from the new PRD"
-  - label: "Generate workflow commands"
-    description: "Run /blueprint:generate-commands for this project"
   - label: "I'm done for now"
     description: "Exit - documents are saved and ready for review"
 ```
@@ -664,7 +701,6 @@ options:
 **Based on selection**:
 - "Review and refine" - Show list of documents needing attention with file paths
 - "Generate project rules" - Run `/blueprint:generate-rules`
-- "Generate workflow commands" - Run `/blueprint:generate-commands`
 - "I'm done" - Exit with quick reference
 
 
@@ -748,7 +784,8 @@ options:
     description: "Can link later by editing github-issues in frontmatter"
 ```
 
-If yes:
+If yes (add `--label` only for a label that `gh label list --json name` shows:
+`gh issue create` fails on one that does not exist):
 
 ```bash
 gh issue create \
@@ -766,14 +803,13 @@ gh issue create \
 ### Key Features
 {List of FR-* features}
 
-*Auto-generated from PRD. See linked document for full requirements.*" \
-  --label "prd,requirements"
+*Auto-generated from PRD. See linked document for full requirements.*"
 ```
 
 Then capture the issue number and update:
 
 1. PRD frontmatter: add the number to `github-issues`.
-2. Manifest: add it to `id_registry.documents[PRD-NNN].github_issues`.
-3. Manifest: add the mapping to `id_registry.github_issues`.
+2. Manifest: run `blueprint-autorun.sh --registry-reconcile` (SKILL.md Step 8.5),
+   which fills `documents[PRD-NNN].github_issues` and the `github_issues` map from it.
 
 Skip silently when `gh` has no configured remote.
