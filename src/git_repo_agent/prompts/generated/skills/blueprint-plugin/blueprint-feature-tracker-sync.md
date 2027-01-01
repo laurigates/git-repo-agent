@@ -7,13 +7,7 @@ Before any closing `report to orchestrator` menu, resolve the automation config:
 bash "${CLAUDE_SKILL_DIR}/../../scripts/get-automation-config.sh"
 ```
 
-When `EFFECTIVE_INTERACTION_MODE=quiet` **and** this invocation was
-automation-initiated (autopilot, session bookend, drift-nudge follow-up — not
-a slash command the user typed), skip closing navigation menus ("what next?" /
-"create another?" style): apply the safe default and end with a one-line
-receipt instead. Quiet mode never skips confirmation gates that guard writes —
-only navigation menus. A direct user invocation always behaves fully
-interactively (explicit intent overrides quiet; see ADR-0020).
+Under `EFFECTIVE_INTERACTION_MODE=quiet`, read [references/interaction-mode.md](references/interaction-mode.md) before skipping any menu; otherwise stay fully interactive.
 
 
 ## Mode Selection (run first)
@@ -33,21 +27,7 @@ Decide which mode applies before any work:
 
 When `--summary` is provided, generate a human-readable progress report without modifying any files:
 
-```bash
-jq -r '
-  "# Work Overview: \(.project)\n\n" +
-  "## Current Phase: \(.current_phase // "Not set")\n\n" +
-  "**Progress**: \(.statistics.complete)/\(.statistics.total_features) features (\(.statistics.completion_percentage)%)\n\n" +
-  "### In Progress\n" +
-  (if (.tasks.in_progress | length) == 0 then "- (none)\n" else (.tasks.in_progress | map("- \(.description) [\(.id)]") | join("\n")) + "\n" end) +
-  "\n### Pending\n" +
-  (if (.tasks.pending | length) == 0 then "- (none)\n" else (.tasks.pending | map("- \(.description) [\(.id)]") | join("\n")) + "\n" end) +
-  "\n### Recently Completed\n" +
-  (if (.tasks.completed | length) == 0 then "- (none)\n" else (.tasks.completed | map("- \(.description) [\(.id)]") | join("\n")) + "\n" end) +
-  "\n## Phase Status\n" +
-  (.phases | map("- \(.name): \(.status)") | join("\n"))
-' docs/blueprint/feature-tracker.json
-```
+Run the `jq` program in [references/summary-mode.md](references/summary-mode.md).
 
 For a sample of the rendered output, see [REFERENCE.md](REFERENCE.md#work-overview-summary-output---summary).
 
@@ -59,31 +39,26 @@ For a sample of the rendered output, see [REFERENCE.md](REFERENCE.md#work-overvi
 
 ### Step 0: Run the deterministic core
 
-Run the helper. It owns the mechanical core: taskwarrior-sidecar marker
-detection (`SIDECAR=`), tracker existence/validity, the implementation-evidence
-backfill (file-existence + `git log` commit dedupe), status inference via the
-fixed decision table WITH the never-downgrade guard (`EVIDENCE_FLIPPED=`,
-`status_inferred` issues), and the statistics rollup (`STAT_*`,
-`COMPLETION_PERCENTAGE=`). It writes the backfilled tracker in place:
+Run the helper ([what it owns](references/sync-core.md)); it writes the backfilled tracker in place:
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/scripts/blueprint-feature-tracker-sync.sh" --home-dir "$HOME" --project-dir "$(pwd)"
+bash "${CLAUDE_SKILL_DIR}/scripts/blueprint-feature-tracker-sync.sh" --home-dir "$HOME"
 ```
 
 Parse `STATUS=` and `ISSUES:` from the output. `STATUS=ERROR` means the tracker
 is missing (`tracker_missing` → report "Feature tracking not enabled; run
-`/blueprint:init`") or invalid JSON. `SIDECAR=true` means the taskwarrior-sidecar
+`/blueprint:init`"), invalid JSON, or unprocessable: report `REASON=` and stop
+([shapes](references/sync-core.md#both-features-shapes)). `SIDECAR=true` means the taskwarrior-sidecar
 convention is in use — also probe for live taskwarrior linkage (any task with a
 `bpid` matching a project blueprint ID) via the parallel-safe `export | jq`
-idiom (`task bpid.any: status:any export | jq 'length'`, never `task list`; see
+idiom (`task bpid.any: status:any export | jq 'length'`, never the `list` report; see
 `.claude/rules/parallel-safe-queries.md`). When a sidecar is in play, skip the
 `TODO.md` reconciliation steps (Steps 4–5, 8) — there is no authoritative TODO
 file — and route any WO closures to **Mode: Taskwarrior Sidecar Drain**.
 
 Each `status_inferred` issue is a feature the evidence flipped up from
 `not_started` (the guard never lowers a higher status); surface these under
-"Inferred from evidence" in the Step 9 report. For the canonical merge `jq` and
-test-evidence patterns, see [REFERENCE.md](REFERENCE.md#evidence-backfill-jq-recipe).
+"Inferred from evidence" in the Step 9 report. To record test evidence as well, see [REFERENCE.md](REFERENCE.md#evidence-backfill-jq-recipe).
 
 
 ### Step 4: Detect discrepancies
@@ -93,24 +68,12 @@ Look for inconsistencies:
 - Feature checked in TODO.md but not `complete` in tracker
 - Feature in `tasks.in_progress` but tracker says `complete`
 - PRD status doesn't match feature implementation status
-- Feature marked `not_started` but Step 3b inferred shipped code (confirm via Step 5)
+- Feature marked `not_started` but Step 0 inferred shipped code (a `status_inferred` issue; confirm via Step 5)
 
 
 ### Step 5: Ask user about discrepancies
 
-If discrepancies found (use report to orchestrator):
-```
-question: "Found {N} discrepancies. How should they be resolved?"
-options:
-  - label: "Update tracker from TODO.md"
-    description: "Trust TODO.md, update tracker to match"
-  - label: "Update TODO.md from tracker"
-    description: "Trust the tracker, update TODO.md to match"
-  - label: "Review each discrepancy"
-    description: "Show each discrepancy and decide individually"
-  - label: "Skip - don't resolve discrepancies"
-    description: "Report discrepancies but don't change anything"
-```
+If discrepancies are found, ask how to resolve them with the Step 5 prompt in [references/prompts.md](references/prompts.md) (tracker from TODO.md / TODO.md from tracker / review each / skip).
 
 
 ### Step 6: Recalculate statistics
@@ -153,7 +116,7 @@ detects a tracker that drifted by any other route, so the drift compounds
 silently:
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/../../scripts/blueprint-tracker-check.sh" --project-dir "$(pwd)"
+bash "${CLAUDE_SKILL_DIR}/../../scripts/blueprint-tracker-check.sh"
 ```
 
 Parse `STATUS=` and the `ISSUES:` rows. `statistics` is a **cache** of the
@@ -179,7 +142,7 @@ For the per-`TYPE=` response table (`statistics_divergence`,
 
 ### Step 9: Output sync report
 
-Print: statistics block (total/complete/partial/in_progress/not_started/blocked + completion %), current phase, phase-status list, active tasks list, "Changes Made" (status flips, TODO checkboxes touched), "Inferred from evidence" (Step 3b flips with their commit SHAs), and "Unresolved Discrepancies" if any were skipped. See [REFERENCE.md](REFERENCE.md#sync-report-template) for the full report template.
+Print: statistics block (total/complete/partial/in_progress/not_started/blocked + completion %), current phase, phase-status list, active tasks list, "Changes Made" (status flips, TODO checkboxes touched), "Inferred from evidence" (Step 0 `status_inferred` flips with their commit SHAs), and "Unresolved Discrepancies" if any were skipped. See [REFERENCE.md](REFERENCE.md#sync-report-template) for the full report template.
 
 
 ### Step 10: Update task registry
@@ -192,17 +155,7 @@ Update the `task_registry["feature-tracker-sync"]` entry in
 
 ### Step 11: Prompt for next action
 
-Use report to orchestrator:
-```
-question: "Sync complete. What would you like to do next?"
-options:
-  - label: "View detailed status"
-    description: "Run /blueprint:feature-tracker-status for full breakdown"
-  - label: "Continue development"
-    description: "Run /project:continue to work on next task"
-  - label: "I'm done"
-    description: "Exit sync"
-```
+Ask with the Step 11 prompt in [references/prompts.md](references/prompts.md).
 
 ---
 
@@ -214,121 +167,7 @@ sourcing evidence from taskwarrior annotations (or from named files / an
 inline string), then flip any FR-level entries whose implementing WOs are
 now all closed.
 
-
-### Step 1: Parse the wave list
-
-Split `--drain-wave` on commas. For each WO ID, line up the matching evidence
-source in this priority order:
-
-1. The matching positional entry in `--evidence-files` (file path), read with
-   `jq --rawfile` to dodge single-quote collisions.
-2. `--evidence` (single-WO drains only).
-3. The latest `annotate` line on the linked taskwarrior task (Step 2).
-4. As a last resort, prompt the user for evidence with `report to orchestrator`.
-
-Refuse the run with a clear message if the WO list and `--evidence-files`
-list are both provided but their lengths disagree — partial drains are
-worse than no drain.
-
-
-### Step 2: Source evidence from taskwarrior
-
-For each WO in the wave, fetch the latest annotation. Use the parallel-safe
-`export | jq` idiom — never `task list` — so a missing-task case returns
-exit 0 instead of cancelling sibling tool calls (see
-`.claude/rules/parallel-safe-queries.md`):
-
-```bash
-task bpid:"$WO" status:completed export \
-  | jq -r '.[0].annotations | sort_by(.entry) | last | .description // empty'
-```
-
-If the result is empty, fall back to `status:any` (the user may have closed
-the task before drain). If still empty, fall back to the next priority source
-from Step 1.
-
-Persist each evidence string to a temp file (`mktemp`) — embedded single
-quotes in commit messages collide with shell when inlined into a `jq`
-program literal, and `--rawfile` is the standard escape:
-
-```bash
-ev_file="$(mktemp)"
-printf '%s' "$EVIDENCE_STRING" > "$ev_file"
-```
-
-
-### Step 3: Drain pending → completed
-
-For each `WO-NNN` in the wave, with its evidence file `$ev_file`, advance
-the tracker in a single `jq` pass per WO. Store the date once and pass it
-in as an argument so the same value lands on every entry:
-
-```bash
-today="$(date -u +%Y-%m-%d)"
-jq --arg id "$WO" \
-   --arg today "$today" \
-   --rawfile ev "$ev_file" '
-  .tasks.completed = (
-    [ .tasks.pending[]
-      | select(.id == $id)
-      | . + {"completed": $today, "evidence": $ev}
-    ] + .tasks.completed
-  )
-  | .tasks.pending = [.tasks.pending[] | select(.id != $id)]
-' docs/blueprint/feature-tracker.json > docs/blueprint/feature-tracker.json.tmp
-mv docs/blueprint/feature-tracker.json.tmp docs/blueprint/feature-tracker.json
-```
-
-Loop the WOs sequentially — each pass reads the file the previous pass
-wrote — so concurrent writes cannot collide on the same file.
-
-If a WO ID is not in `tasks.pending`, report `skipped: not pending` for
-that entry and continue. Do not error the whole wave.
-
-
-### Step 4: Flip FR status when implementing WOs are all closed
-
-For each feature whose `implementing_wos` array overlaps the drained wave,
-recompute its `status`. The flip is the second hand-jq pattern users
-repeat per wave; do it once here. For the `jq` recipe, see
-[REFERENCE.md](REFERENCE.md#fr-status-flip-jq-recipe---drain-wave-step-4).
-
-If the tracker schema stores features in a flat `features` array but with a
-different shape (e.g., nested under `phases[].features[]`), adapt the path
-prefix while preserving the same logic: a feature flips to `complete` only
-when **every** WO ID listed in `implementing_wos` appears in
-`tasks.completed`.
-
-Record each flip in the run report (Step 6). Never silently downgrade an
-already-`complete` FR.
-
-
-### Step 5: Recalculate statistics
-
-Re-run Step 6 of **Mode: Full Sync (Default)** so the totals reflect the
-drained WOs and any flipped FRs. Then write the updated `last_updated` and
-`current_phase` per Step 7 of Full Sync, and verify the result with **Step 7a**
-of Full Sync — a drain moves ids between `tasks.pending` and `tasks.completed`,
-which is exactly when `statistics` and task/feature agreement drift.
-
-
-### Step 6: Report
-
-Print a Drain Report covering the wave list, each WO's drained/skipped outcome
-with its evidence source, the FR flips, the updated statistics, and the
-`/taskwarrior:task-done` follow-up. For the report template, see
-[REFERENCE.md](REFERENCE.md#sidecar-drain-report-example).
-
-Clean up temp evidence files with `rm -f "$ev_file"`.
-
-
-### Single-WO short form
-
-For the common one-WO case, the same flow with `--drain-wave WO-031` and
-either `--evidence "<text>"` or no evidence flag (annotation autosourced) is
-shorter than the legacy hand-rolled `jq` one-liner — and emits the same
-on-disk shape. Prefer `/taskwarrior:task-done` when you also need to close
-the linked taskwarrior task; this skill only edits the tracker.
+Follow Steps 1–6 and the single-WO short form in [references/sidecar-drain.md](references/sidecar-drain.md): line up evidence per WO, source it from taskwarrior with `task … export | jq` (never the `list` report), drain `tasks.pending` → `tasks.completed` one WO at a time, flip FRs whose `implementing_wos` are all closed (never downgrade a `complete` FR), recalculate statistics and run Full Sync Step 7a, then report. Refuse the run when the WO list and `--evidence-files` lengths disagree.
 
 ---
 
@@ -340,20 +179,7 @@ For ad-hoc tracker surgery (`jq` recipes for adding to `in_progress`, completing
 
 ## Related
 
-- `taskwarrior-plugin:task-done` — close a single taskwarrior task and drain
-  the linked tracker entry; pairs with this skill's `--drain-wave` for
-  wave-granular drains where multiple WOs land at once.
-- `taskwarrior-plugin:task-coordinate` — surface the next N unblocked tasks
-  before starting a wave, so the WOs you eventually drain here line up with
-  what the queue actually scheduled.
-- `session-plugin:session-end` — the session wind-down orchestrator offers a
-  `--drain-wave` pass when its survey finds closed WO-linked (`bpid`)
-  taskwarrior tasks still sitting in the tracker's `tasks.pending`, so the
-  drain happens at the session bookend instead of drifting until someone
-  remembers to run this sync by hand.
-- `.claude/rules/parallel-safe-queries.md` — the `task ... export | jq`
-  idiom is mandatory whenever this skill queries taskwarrior. `task list`
-  exits 1 on empty results and silently cancels sibling parallel tool calls.
+Skills and rules that pair with `--drain-wave` (`taskwarrior-plugin:task-done`, `task-coordinate`, `session-plugin:session-end`, `parallel-safe-queries.md`): [references/sidecar-drain.md](references/sidecar-drain.md).
 
 
 # Feature Tracker Sync — Reference
@@ -372,7 +198,8 @@ When starting work on a feature:
 
 ```bash
 jq '.tasks.in_progress += [{"id": "FR2.3", "description": "Implement OAuth integration", "source": "PRP-002", "added": "2026-02-04"}]' \
-  docs/blueprint/feature-tracker.json > tmp.json && mv tmp.json docs/blueprint/feature-tracker.json
+  docs/blueprint/feature-tracker.json > docs/blueprint/feature-tracker.json.tmp && \
+  mv docs/blueprint/feature-tracker.json.tmp docs/blueprint/feature-tracker.json
 ```
 
 
@@ -382,11 +209,14 @@ When finishing work:
 
 ```bash
 
-# Move from in_progress to completed (keep last 10)
+# Move from in_progress to completed (keep last 10; keep more while an unfinished
+
+# feature still lists an older id in implementing_wos)
 jq '
   .tasks.completed = ([.tasks.in_progress[] | select(.id == "FR2.3") | . + {"completed": "2026-02-04"}] + .tasks.completed)[:10] |
   .tasks.in_progress = [.tasks.in_progress[] | select(.id != "FR2.3")]
-' docs/blueprint/feature-tracker.json > tmp.json && mv tmp.json docs/blueprint/feature-tracker.json
+' docs/blueprint/feature-tracker.json > docs/blueprint/feature-tracker.json.tmp && \
+  mv docs/blueprint/feature-tracker.json.tmp docs/blueprint/feature-tracker.json
 ```
 
 
@@ -396,92 +226,60 @@ When planning future work:
 
 ```bash
 jq '.tasks.pending += [{"id": "FR4.1", "description": "Webhook support", "source": "PRD-001", "added": "2026-02-04"}]' \
-  docs/blueprint/feature-tracker.json > tmp.json && mv tmp.json docs/blueprint/feature-tracker.json
+  docs/blueprint/feature-tracker.json > docs/blueprint/feature-tracker.json.tmp && \
+  mv docs/blueprint/feature-tracker.json.tmp docs/blueprint/feature-tracker.json
 ```
 
 
 ## Evidence Backfill jq Recipe
 
-After Step 3b scans the working tree and git history, merge results into the tracker. For each feature `$FR_ID` with scanned `$NEW_COMMITS` (newline-separated SHAs in `/tmp/scan-commits.txt`), `$NEW_TESTS` (newline-separated paths in `/tmp/scan-tests.txt`), and an `$INFERRED_STATUS` of `complete` / `partial` / `null`:
+`blueprint-feature-tracker-sync.sh` (Step 0) already merges commits and infers the
+status. It does not look for tests, so add a test path by hand. This works for both
+shapes of `features` and stops when the id does not exist:
 
 ```bash
-jq --arg id "$FR_ID" \
-   --rawfile commits /tmp/scan-commits.txt \
-   --rawfile tests /tmp/scan-tests.txt \
-   --arg status "$INFERRED_STATUS" \
-   --arg today "$(date -u +%Y-%m-%d)" '
-  (.features // []) |= map(
-    if .id == $id then
-      . as $fr
-      | .implementation.commits = (
-          ((.implementation.commits // []) +
-           ($commits | split("\n") | map(select(length > 0))))
-          | unique
-        )
-      | .implementation.tests = (
-          ((.implementation.tests // []) +
-           ($tests | split("\n") | map(select(length > 0))))
-          | unique
-        )
-      | if ($fr.status // "not_started") == "not_started" and $status != "null"
-        then .status = $status
-             | (if $status == "complete" then .completed_at = $today else . end)
-        else .
-        end
-    else .
-    end
-  )
-' docs/blueprint/feature-tracker.json > docs/blueprint/feature-tracker.json.tmp
+jq --arg id "FR2.3" --arg test "tests/test_login.py" '
+  ([paths(type == "object") as $p
+    | select($p[0] == "features" and ($p[-1] == $id or getpath($p).id? == $id)) | $p] | first) as $p
+  | if $p == null then error("no feature \($id)") else . end
+  | setpath($p + ["implementation", "tests"];
+      (getpath($p + ["implementation", "tests"]) // []) + [$test] | unique)
+' docs/blueprint/feature-tracker.json > docs/blueprint/feature-tracker.json.tmp && \
 mv docs/blueprint/feature-tracker.json.tmp docs/blueprint/feature-tracker.json
 ```
-
-Run sequentially per feature so concurrent writes don't collide. The recipe preserves any existing commit/test entries (deduped via `unique`) and only flips `status` upward from `not_started` — already-`complete`/`in_progress`/`partial` features are left alone.
 
 
 ## Task Registry Update jq Recipe
 
-Full Sync Step 10 updates the task registry entry in `docs/blueprint/manifest.json`:
+Full Sync Step 10 updates the task registry entry in `docs/blueprint/manifest.json`. Replace the `0` with `FEATURES_TOTAL=` from the Step 0 output:
 
 ```bash
+todo_hash=$(sha256sum TODO.md 2>/dev/null || shasum -a 256 TODO.md 2>/dev/null)
 jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --arg todo_hash "$(sha256sum TODO.md 2>/dev/null | cut -d' ' -f1)" \
-  --argjson processed "${FEATURES_SYNCED:-0}" \
+  --arg todo_hash "${todo_hash%% *}" \
+  --argjson processed 0 \
   '.task_registry["feature-tracker-sync"].last_completed_at = $now |
    .task_registry["feature-tracker-sync"].last_result = "success" |
    .task_registry["feature-tracker-sync"].context.last_todo_hash = $todo_hash |
-   .task_registry["feature-tracker-sync"].stats.runs_total = ((.task_registry["feature-tracker-sync"].stats.runs_total // 0) + 1) |
    .task_registry["feature-tracker-sync"].stats.items_processed = $processed' \
-  docs/blueprint/manifest.json > tmp.json && mv tmp.json docs/blueprint/manifest.json
+  docs/blueprint/manifest.json > docs/blueprint/manifest.json.tmp && mv docs/blueprint/manifest.json.tmp docs/blueprint/manifest.json
 ```
 
 
 ## FR Status Flip jq Recipe (`--drain-wave` Step 4)
 
-For each feature whose `implementing_wos` array overlaps the drained wave, recompute its `status`:
+A feature becomes `complete` when every work-order in its `implementing_wos` is in
+`tasks.completed`. `walk` reaches nested features and keeps the shape of `features`:
 
 ```bash
-jq --arg today "$today" '
-  (.features // [])
-  |= map(
-    if (.implementing_wos // []) | length > 0 then
-      . as $fr
-      | (.implementing_wos
-         | map(. as $woid
-               | (($fr | .. | objects | select(has("id")) | select(.id == $woid))
-                  // null)
-               | . != null)) as $resolved
-      | (((.implementing_wos | length) > 0)
-         and ([.implementing_wos[] as $wo
-                | any(($fr.parent_tracker.tasks.completed // [])[]; .id == $wo)]
-              | all)) as $all_done
-      | if $all_done and (.status // "") != "complete"
-        then . + {"status": "complete", "completed_at": $today}
-        else .
-        end
-    else .
-    end
-  )
-' docs/blueprint/feature-tracker.json > docs/blueprint/feature-tracker.json.tmp
+jq --arg today "$(date -u +%Y-%m-%d)" '
+  [.tasks.completed[]?.id] as $done
+  | .features |= walk(
+      if type == "object" and .status != "complete"
+         and ((.implementing_wos // []) | length > 0 and (. - $done == []))
+      then .status = "complete" | .completed_at = $today
+      else . end)
+' docs/blueprint/feature-tracker.json > docs/blueprint/feature-tracker.json.tmp && \
 mv docs/blueprint/feature-tracker.json.tmp docs/blueprint/feature-tracker.json
 ```
 
@@ -583,7 +381,7 @@ Changes Made:
 {If no changes:}
 - No changes needed, all in sync
 
-Inferred from evidence (Step 3b):
+Inferred from evidence (Step 0):
 {For each feature flipped from not_started:}
 - {feature_id} ({feature_title}): not_started -> {inferred_status}
   Files: {implementation.files | join(", ")}

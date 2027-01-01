@@ -12,13 +12,14 @@ Execute this linting configuration check:
 
 ### Step 1: Detect project language and existing linters
 
-Read the context values above and determine:
+Read the values in [Context](#context) and determine:
 
 | Indicator | Language | Detected Linter |
 |-----------|----------|-----------------|
 | `biome.json` | JavaScript/TypeScript | Biome |
 | `pyproject.toml` [tool.ruff] | Python | Ruff |
 | `.flake8` | Python | Flake8 (legacy) |
+| `.eslintrc*`, `eslint.config.*` | JavaScript/TypeScript | ESLint (legacy here) |
 | `Cargo.toml` [lints.clippy] | Rust | Clippy |
 
 If `--linter` flag is set, use that linter regardless of detection.
@@ -51,7 +52,8 @@ For each detected linter, check configuration completeness:
 **Clippy:**
 - `Cargo.toml` has `[lints.clippy]` section
 - Pedantic lints enabled
-- Workspace-level lints if applicable
+- Every lint *group* has `priority = -1` (otherwise clippy's `lint_groups_priority` fails the run)
+- In a workspace, each member has `[lints] workspace = true`
 
 
 ### Step 4: Generate compliance report
@@ -110,6 +112,8 @@ components:
   linting_tool: "[biome|ruff|clippy]"
   linting_pre_commit: true
   linting_ci: true
+checked:
+  linting: "[YYYY-MM-DD]"
 ```
 
 
@@ -156,34 +160,28 @@ Detailed configuration templates, migration guides, and integration patterns for
 ### Installation
 
 ```bash
-npm install --save-dev @biomejs/biome
+npm install --save-dev --save-exact @biomejs/biome
 
 # or
-bun add --dev @biomejs/biome
+bun add --dev --exact @biomejs/biome
 ```
 
 
 ### biome.json Template
 
+For Biome 2. A 1.x file (`files.include`/`ignore`, top-level `organizeImports`,
+`noConsoleLog`) is rejected; `biome migrate --write` converts it.
+
 ```json
 {
-  "$schema": "https://biomejs.dev/schemas/1.9.4/schema.json",
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
     "useIgnoreFile": true
   },
   "files": {
-    "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.js", "src/**/*.jsx"],
-    "ignore": [
-      "node_modules",
-      "dist",
-      "build",
-      ".next",
-      "coverage",
-      "*.config.js",
-      "*.config.ts"
-    ]
+    "includes": ["**", "!**/dist", "!**/build", "!**/.next", "!**/coverage"]
   },
   "formatter": {
     "enabled": true,
@@ -195,10 +193,10 @@ bun add --dev @biomejs/biome
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "suspicious": {
         "noExplicitAny": "warn",
-        "noConsoleLog": "warn"
+        "noConsole": "warn"
       },
       "complexity": {
         "noExcessiveCognitiveComplexity": "warn",
@@ -213,9 +211,6 @@ bun add --dev @biomejs/biome
       }
     }
   },
-  "organizeImports": {
-    "enabled": true
-  },
   "javascript": {
     "formatter": {
       "quoteStyle": "single",
@@ -223,14 +218,13 @@ bun add --dev @biomejs/biome
       "trailingCommas": "all",
       "arrowParentheses": "always"
     }
-  },
-  "json": {
-    "formatter": {
-      "enabled": true
-    }
   }
 }
 ```
+
+`useIgnoreFile` needs a `.gitignore` to exist. Import sorting and JSON formatting
+are on by default. Warnings do not fail
+`biome ci`: use `"error"` for rules that must block, or `--error-on-warnings`.
 
 
 ### npm Scripts
@@ -292,7 +286,7 @@ select = [
     "B",      # flake8-bugbear
     "C4",     # flake8-comprehensions
     "SIM",    # flake8-simplify
-    "TCH",    # flake8-type-checking
+    "TC",     # flake8-type-checking
     "PTH",    # flake8-use-pathlib
     "RUF",    # Ruff-specific rules
 ]
@@ -308,7 +302,7 @@ ignore = [
 # Per-file ignores
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]  # Unused imports
-"tests/**/*.py" = ["S101"]  # Use of assert
+"tests/**/*.py" = ["S101"]  # Use of assert; matters only if "S" is selected
 
 [tool.ruff.lint.isort]
 known-first-party = ["your_package"]
@@ -338,13 +332,12 @@ line-ending = "auto"
 pedantic = { level = "warn", priority = -1 }
 
 
-# Specific lints to deny
-all = "warn"
-correctness = "deny"
-suspicious = "deny"
-complexity = "warn"
-perf = "warn"
-style = "warn"
+# `all` covers correctness, suspicious, complexity, perf and style. Groups need a
+
+# lower priority than single lints: Cargo ignores the order of the table, and
+
+# clippy's lint_groups_priority reports a group left at priority 0
+all = { level = "warn", priority = -1 }
 
 
 # Allow some pedantic lints that are too noisy
@@ -363,16 +356,33 @@ unsafe-code = "deny"
 missing-docs = "warn"
 ```
 
+`unwrap-used` and `expect-used` also fire in tests. Allow them there:
+
+```toml
+
+# clippy.toml
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+```
+
 
 ### Workspace Configuration
 
 ```toml
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-all = "warn"
+all = { level = "warn", priority = -1 }
 
 [workspace.lints.rust]
 unsafe-code = "deny"
+```
+
+```toml
+
+# Each member crate: without this the workspace lints do not apply to it
+[lints]
+workspace = true
 ```
 
 
@@ -389,19 +399,22 @@ cargo clippy --all-targets --all-features -- -D warnings
 ### Flake8/isort/black to Ruff
 
 1. Install Ruff: `uv add --group dev ruff`
-2. Configure in `pyproject.toml` (see Ruff template above)
+2. Configure in `pyproject.toml` (see [§ pyproject.toml Template](#pyprojecttoml-template))
 3. Remove old tools: `uv remove flake8 isort black pyupgrade`
 4. Remove old config files: `rm .flake8 .isort.cfg`
-5. Update pre-commit hooks (see below)
+5. Update pre-commit hooks (see [§ Pre-commit Integration](#pre-commit-integration))
 
 
 ### ESLint to Biome
 
-1. Install Biome: `bun add --dev @biomejs/biome`
-2. Create `biome.json` (see template above)
-3. Remove ESLint: `bun remove eslint @typescript-eslint/parser @typescript-eslint/eslint-plugin`
-4. Remove config files: `rm .eslintrc* .eslintignore`
-5. Update npm scripts and pre-commit hooks
+1. Install Biome: `bun add --dev --exact @biomejs/biome`
+2. Import the rules while ESLint is still installed: `bunx biome init`, then `bunx biome migrate eslint --write` and `bunx biome migrate prettier --write`
+3. Check `linter.includes`: one `"**"`, first, then only `!` entries (a second `"**"` re-includes excluded files)
+4. Remove ESLint: `bun remove eslint @typescript-eslint/parser @typescript-eslint/eslint-plugin`
+5. Remove its config files (`.eslintrc*`, `eslint.config.*`, `.eslintignore`)
+6. Update npm scripts and pre-commit hooks
+
+Plugin coverage and the full procedure: `migration-patterns-plugin:eslint-to-biome`.
 
 
 ## Pre-commit Integration
@@ -411,12 +424,19 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 ```yaml
 repos:
-  - repo: https://github.com/biomejs/pre-commit
-    rev: v2.4.16
+  - repo: local
     hooks:
       - id: biome-check
-        additional_dependencies: ["@biomejs/biome@2.4.16"]
+        name: biome check
+        entry: npx --no-install @biomejs/biome check --write --files-ignore-unknown=true --no-errors-on-unmatched
+        language: system
+        types: [text]
+        files: "\\.(jsx?|tsx?|[cm][jt]s|jsonc?|css)$"
 ```
+
+It runs the version pinned in `package.json`. In a repo without one, use the
+`biomejs/pre-commit` mirror with `rev` alone: each tag installs the Biome of the
+same number.
 
 
 ### Ruff
@@ -424,9 +444,9 @@ repos:
 ```yaml
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.15
+    rev: v0.17.8
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix]
       - id: ruff-format
 ```
@@ -483,7 +503,7 @@ Linting Configuration Compliance Report
 ========================================
 Project: [name]
 Language: [TypeScript | Python | Rust]
-Linter: [Biome 1.x | Ruff 0.x | Clippy 1.x]
+Linter: [Biome 2.x | Ruff 0.x | Clippy 1.x]
 
 Configuration:
   Config file             biome.json                 [EXISTS | MISSING]
@@ -539,18 +559,38 @@ Run the detection script to scan the project for formatter config files,
 script/hook/CI presence, and a recommendation over the detected booleans:
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/scripts/configure-formatting.sh" --home-dir "$HOME" --project-dir "$(pwd)"
+bash "${CLAUDE_SKILL_DIR}/scripts/configure-formatting.sh" --home-dir "$HOME"
 ```
 
 Parse `STATUS=` and the `ISSUES:` block from the output. The `KEY=VALUE` lines
 report formatter detection (`BIOME`, `PRETTIER`, `RUFF_FORMAT`, `BLACK`,
-`RUSTFMT`, `EDITORCONFIG`), integration signals (`FORMAT_SCRIPT`,
+`RUSTFMT`, `CLANG_FORMAT`, `EDITORCONFIG`), integration signals (`FORMAT_SCRIPT`,
 `PRE_COMMIT_FORMAT`, `CI_FORMAT`), and a `RECOMMENDATION` of `configured`
 (a modern formatter is set up), `migrate` (a legacy formatter wants migration to
-Biome/Ruff), or `setup` (no formatter detected).
+Biome/Ruff), or `setup` (no formatter detected). `RUFF_FORMAT` is true for a
+`[tool.ruff.format]` table, a root `ruff.toml`/`.ruff.toml` with a `[format]`
+section, a `ruff-format` pre-commit hook, or a workflow running `ruff format`;
+Ruff needs no config to format, and a bare `[tool.ruff]` or a ruff lint hook
+alone does not count. `CLANG_FORMAT` is a root `.clang-format`/`_clang-format`.
+
+**How `CI_FORMAT` is decided.** The probe scans `.github/workflows/*.yml|yaml`
+for a command that runs the formatter, then resolves **one** level of
+package-script indirection:
+
+| Signal | `CI_FORMAT` | Why |
+|--------|-------------|-----|
+| Workflow runs `biome check` / `biome ci` | `true` | In Biome 2.x `check` is the combined command (formatter + linter + import sorting); `ci` is its CI-oriented variant |
+| Workflow runs `biome format`, `ruff format`, `cargo fmt`, `prettier` | `true` | Format-only commands, named directly |
+| Workflow runs `biome lint` | `false` | Lint-only — it does not format |
+| Workflow runs `bun run <s>` / `npm run <s>` / `pnpm run <s>` / `yarn <s>` and `package.json`'s `scripts.<s>` contains any command above | `true` | The idiomatic setup keeps the real command in `package.json` |
+| That script calls *another* script (depth 2+) | `false` | Exactly one level is resolved; deeper chains are out of scope |
+
+Indirection needs `jq` and a readable `package.json`. When `package.json` is
+absent, unparseable, or has no `scripts` key — or `jq` is unavailable — the
+lookup degrades silently to the direct-command scan (no stderr, exit 0).
 
 **Modern formatting preferences:**
-- **JavaScript/TypeScript**: Biome (replaces Prettier + ESLint). On `RECOMMENDATION=migrate` with Prettier present, offer migration to Biome — do not configure Prettier as the target formatter.
+- **JavaScript/TypeScript**: Biome (replaces Prettier; replaces ESLint only when the repo is dropping it). A repo that keeps ESLint gets Biome as a formatter only. On `RECOMMENDATION=migrate` with Prettier present, offer migration to Biome — do not configure Prettier as the target formatter.
 - **Python**: Ruff format (replaces Black)
 - **Rust**: rustfmt (standard)
 
@@ -587,6 +627,8 @@ Based on detected language and formatter preference, install and configure. Use 
 3. Add format scripts to package.json or Makefile/justfile
 4. Configure ignore patterns in the formatter config (e.g. `files.includes` in biome.json)
 
+**Scope Biome to the languages you mean to format.** Biome 2.6 formats Markdown and JSON as well, so `"includes": ["**"]` rewrites README and CLAUDE.md tables and `.claude/settings.json` (`.claude/rules/biome-markdown.md` records the same for this marketplace). For a JavaScript repo list the JS globs (`*.js`, `src/**/*.js`), negate `node_modules`, `coverage` and `.claude/worktrees` (agent checkouts hold full copies of every file), and set `linter` and `assist` to `enabled: false` when ESLint stays the linter. `vcs.useIgnoreFile: true` errors when the repo has no `.gitignore`. Land the reformat as its own commit after the config commit, and as the last PR of a run: it rewrites every file other PRs touch.
+
 
 ### Step 4: Create EditorConfig integration
 
@@ -607,7 +649,7 @@ Use migration guides from .
 
 ### Step 6: Configure pre-commit hooks
 
-Add formatter to `.pre-commit-config.yaml` using the appropriate hook repository.
+Add formatter to `.pre-commit-config.yaml`. For Biome, prefer a local hook that runs the version pinned in `package.json`, so the hook, CI and the editor share one version; the mirror hook takes its version from its own `rev`, a second pin that drifts. Templates: [REFERENCE.md](REFERENCE.md#pre-commit-hooks).
 
 
 ### Step 7: Configure CI/CD integration
@@ -630,6 +672,8 @@ components:
   formatting_tool: "[biome|ruff|rustfmt]"
   formatting_pre_commit: true
   formatting_ci: true
+checked:
+  formatting: "[YYYY-MM-DD]"
 ```
 
 
@@ -663,6 +707,7 @@ For detailed configuration templates, migration guides, and pre-commit configura
 - **No package manager found**: Cannot install formatter, error
 - **Invalid configuration**: Report parse error, offer to replace with template
 - **Formatting conflicts**: Report files that would be reformatted
+- **Biome rewrites Markdown or JSON you did not mean to format**: `files.includes` reaches them; narrow it to the language globs (Step 3) and restore the files with `git restore -- <paths>`
 
 
 # configure-formatting Reference
@@ -676,21 +721,35 @@ Configuration templates, migration guides, and pre-commit configurations for cod
 ### Install
 
 ```bash
-npm install --save-dev @biomejs/biome
+npm install --save-dev --save-exact @biomejs/biome
 
 # or
-bun add --dev @biomejs/biome
+bun add --dev --exact @biomejs/biome
 ```
+
+Pin the exact version: the pre-commit hook, CI and the editor then run the same Biome.
 
 
 ### `biome.json`
 
+Biome 2.x syntax (`files.includes` with `!` negations; the 1.x keys `include` and `ignore` are an error: ``Found an unknown key `include` ``). Match the style the code already has (quotes, semicolons, trailing commas) so the reformat stays small; these values are a starting point.
+
 ```json
 {
-  "$schema": "https://biomejs.dev/schemas/1.9.4/schema.json",
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": [
+      "*.{js,ts}",
+      "src/**/*.{js,jsx,ts,tsx}",
+      "!**/node_modules",
+      "!**/dist",
+      "!**/coverage",
+      "!.claude/worktrees"
+    ]
+  },
   "formatter": {
     "enabled": true,
-    "formatWithErrors": false,
     "indentStyle": "space",
     "indentWidth": 2,
     "lineWidth": 100,
@@ -701,30 +760,17 @@ bun add --dev @biomejs/biome
       "quoteStyle": "single",
       "semicolons": "always",
       "trailingCommas": "all",
-      "arrowParentheses": "always",
-      "bracketSpacing": true,
-      "jsxQuoteStyle": "double"
+      "arrowParentheses": "always"
     }
   },
-  "json": {
-    "formatter": {
-      "enabled": true,
-      "indentWidth": 2
-    }
-  },
-  "files": {
-    "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.js", "src/**/*.jsx", "*.json"],
-    "ignore": [
-      "node_modules",
-      "dist",
-      "build",
-      ".next",
-      "coverage",
-      "*.min.js"
-    ]
-  }
+  "linter": { "enabled": false },
+  "assist": { "enabled": false }
 }
 ```
+
+- **Scope.** `"includes": ["**"]` also formats Markdown and JSON: it rewrote README and CLAUDE.md tables and `.claude/settings.json` in a run on a repo that wanted JavaScript only. List the language globs instead. A fixture with one `.js` file, `README.md` and a file under `.claude/worktrees/` was checked as 2 files with the language globs and 4 with `["**"]`. The `biome.json` itself is always checked.
+- **`vcs.useIgnoreFile`** needs a `.gitignore` at the project root; without one Biome can stop with `couldn't find an ignore file`.
+- **`linter` and `assist` off** when ESLint stays the linter. Set `linter.enabled` to `true` (and add rules) only when the repo is dropping ESLint.
 
 
 ### package.json Scripts
@@ -890,14 +936,17 @@ indent_style = tab
 ```bash
 
 # Step 1: Install Biome
-npm install --save-dev @biomejs/biome
+npm install --save-dev --save-exact @biomejs/biome
+npx @biomejs/biome init
 
 
 # Step 2: Import Prettier config
 npx @biomejs/biome migrate prettier --write
 
 
-# Step 3: Review and adjust biome.json
+# Step 3: Review biome.json. Prettier skips .gitignore'd files; Biome does so only
+
+# with vcs.enabled and vcs.useIgnoreFile set to true
 
 
 # Step 4: Remove Prettier
@@ -934,14 +983,23 @@ uv remove black
 
 ### Biome
 
+A local hook runs the Biome pinned in `package.json`, so nothing else carries a version:
+
 ```yaml
 repos:
-  - repo: https://github.com/biomejs/pre-commit
-    rev: v2.4.16
+  - repo: local
     hooks:
-      - id: biome-check
-        additional_dependencies: ["@biomejs/biome@2.4.16"]
+      - id: biome-format
+        name: Biome format
+        entry: npx --no-install biome format --write --no-errors-on-unmatched
+        language: system
+        types: [text]
+        files: "\\.(jsx?|tsx?|[cm][jt]s)$"
 ```
+
+`types: [javascript]` would skip every `.ts`, `.tsx` and `.jsx` file: pre-commit gives those their own tags. The `files` pattern follows the languages listed in `files.includes`.
+
+The mirror hook (`https://github.com/biomejs/pre-commit`) installs the Biome whose version equals its `rev`, a second pin that has to be bumped with `package.json`. Its `biome-check` id also runs the linter and, on 2.6+, the Markdown formatter. Use the mirror only for a repo with no `package.json`, leave `additional_dependencies` out, and pick `biome-format` rather than `biome-check` when ESLint stays the linter.
 
 
 ### Ruff Format
@@ -973,7 +1031,7 @@ repos:
 
 ```yaml
 - name: Check formatting
-  run: npx @biomejs/biome format .
+  run: npm run format:check   # biome format ., the version pinned in package.json
 ```
 
 
@@ -1057,10 +1115,10 @@ Identify the project language and existing test framework:
 |-----------|----------|-------------------|
 | `vitest.config.*` | JavaScript/TypeScript | Vitest |
 | `jest.config.*` | JavaScript/TypeScript | Jest |
-| `pyproject.toml` [tool.pytest] | Python | pytest |
+| `pyproject.toml` `[tool.pytest.ini_options]` or `[tool.pytest]` | Python | pytest |
 | `pytest.ini` | Python | pytest |
 | `Cargo.toml` | Rust | cargo test |
-| `.nextest.toml` | Rust | cargo-nextest |
+| `.config/nextest.toml` | Rust | cargo-nextest |
 
 If `--framework` flag is provided, use that value instead.
 
@@ -1071,27 +1129,27 @@ Read the detected framework's configuration and check completeness. For each fra
 
 **Vitest:**
 - Config file exists (`vitest.config.ts` or `.js`)
-- `globals: true` configured for compatibility
+- `globals: true` only when migrating Jest tests that use globals
 - `environment` set appropriately (jsdom, happy-dom, node)
 - Coverage configured with `@vitest/coverage-v8` or `@vitest/coverage-istanbul`
-- Watch mode exclusions configured
+- `coverage.include` set, so untested files count
 
 **Jest:**
 - Config file exists (`jest.config.js` or `.ts`)
 - `testEnvironment` configured
-- Coverage configuration present
+- `coverageThreshold` (singular) and `collectCoverageFrom` present
 - Transform configured for TypeScript/JSX
 - Module path aliases configured
 
 **pytest:**
-- `pyproject.toml` has `[tool.pytest.ini_options]` section
+- `pyproject.toml` has `[tool.pytest.ini_options]`, or `[tool.pytest]` with pytest 9+
 - `testpaths` configured
 - `addopts` includes useful flags (`-v`, `--strict-markers`)
 - `markers` defined for test categorization
 - `pytest-cov` installed
 
 **cargo-nextest:**
-- `.nextest.toml` exists
+- `.config/nextest.toml` exists (nextest does not read a `.nextest.toml` in the root)
 - Profile configurations (default, ci)
 - Retry policy configured
 - Test groups defined if needed
@@ -1147,6 +1205,8 @@ components:
   tests_framework: "<vitest|jest|pytest|nextest>"
   tests_coverage_threshold: 80
   tests_ci_integrated: true
+checked:
+  tests: "[YYYY-MM-DD]"
 ```
 
 For detailed configuration templates, migration guides, CI/CD integration examples, and directory structure patterns, see .
@@ -1170,14 +1230,14 @@ Testing Framework Compliance Report
 ====================================
 Project: [name]
 Language: [TypeScript | Python | Rust]
-Framework: [Vitest 2.x | pytest 8.x | cargo-nextest 0.9.x]
+Framework: [Vitest 5.x | pytest 9.x | cargo-nextest 0.9.x]
 
 Configuration:
   Config file             <file>                     EXISTS/MISSING
   Test directory          <dir>                      EXISTS/NON-STANDARD
   Coverage provider       <provider>                 CONFIGURED/MISSING
   Environment             <env>                      CONFIGURED/NOT SET
-  Watch exclusions        <patterns>                 CONFIGURED/INCOMPLETE
+  Coverage include        <patterns>                 CONFIGURED/MISSING
 
 Test Organization:
   Unit tests              <pattern>                  FOUND/NONE
@@ -1208,12 +1268,14 @@ npm install --save-dev vitest @vitest/ui @vitest/coverage-v8
 bun add --dev vitest @vitest/ui @vitest/coverage-v8
 ```
 
+The `jsdom` and `happy-dom` environments are separate packages; add the one the config names.
+
 
 ### vitest.config.ts Template
 
 ```typescript
-import { defineConfig } from 'vitest/config';
-import { resolve } from 'path';
+import { fileURLToPath } from 'node:url';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
@@ -1230,13 +1292,8 @@ export default defineConfig({
     coverage: {
       provider: 'v8', // or 'istanbul'
       reporter: ['text', 'json', 'html', 'lcov'],
-      exclude: [
-        'node_modules/',
-        'dist/',
-        'tests/',
-        '**/*.config.*',
-        '**/*.d.ts',
-      ],
+      // Without `include` only files that a test imports are counted
+      include: ['src/**/*.{ts,tsx}'],
       thresholds: {
         lines: 80,
         functions: 80,
@@ -1245,21 +1302,19 @@ export default defineConfig({
       },
     },
 
-    // Watch mode exclusions
-    watchExclude: ['**/node_modules/**', '**/dist/**', '**/.next/**'],
-
     // Test timeout
     testTimeout: 10000,
 
     // Include/exclude patterns
     include: ['**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
-    exclude: ['node_modules', 'dist', '.next', 'out'],
+    // The default excludes only node_modules and .git
+    exclude: [...configDefaults.exclude, '**/dist/**', '**/.next/**', '**/out/**'],
   },
 
   // Resolve aliases (if using path aliases)
   resolve: {
     alias: {
-      '@': resolve(__dirname, './src'),
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
 });
@@ -1282,6 +1337,11 @@ export default defineConfig({
 
 
 ## Jest Configuration
+
+```bash
+npm install --save-dev jest ts-jest @types/jest
+npm install --save-dev jest-environment-jsdom   # only for testEnvironment: 'jsdom'
+```
 
 
 ### jest.config.ts Template
@@ -1307,7 +1367,8 @@ const config: Config = {
     '!src/**/*.stories.tsx',
   ],
 
-  coverageThresholds: {
+  // Singular. Jest warns about `coverageThresholds` and enforces nothing
+  coverageThreshold: {
     global: {
       lines: 80,
       functions: 80,
@@ -1366,8 +1427,9 @@ omit = [
 ]
 
 [tool.coverage.report]
-exclude_lines = [
-    "pragma: no cover",
+
+# exclude_lines would replace the defaults, `pragma: no cover` included
+exclude_also = [
     "def __repr__",
     "if __name__ == .__main__.:",
     "raise AssertionError",
@@ -1396,15 +1458,13 @@ cargo install cargo-nextest --locked
 ```
 
 
-### .nextest.toml Template
+### .config/nextest.toml Template
 
 ```toml
 [profile.default]
 retries = 0
 fail-fast = false
 
-
-# Run tests with all features enabled
 test-threads = "num-cpus"
 
 [profile.ci]
@@ -1413,12 +1473,9 @@ fail-fast = true
 test-threads = 2
 
 
-# JUnit output for CI
+# Relative to target/nextest/<profile>/, so this is target/nextest/ci/junit.xml
 [profile.ci.junit]
-path = "target/nextest/ci/junit.xml"
-
-[profile.default.junit]
-path = "target/nextest/default/junit.xml"
+path = "junit.xml"
 ```
 
 
@@ -1426,8 +1483,11 @@ path = "target/nextest/default/junit.xml"
 
 ```toml
 [alias]
-test = "nextest run"
+nt = "nextest run"
 ```
+
+An alias named `test` has no effect: Cargo ignores aliases that shadow a built-in
+command. Doctests are not run by nextest; run `cargo test --doc` beside it.
 
 
 ## Test Directory Structures
@@ -1478,11 +1538,12 @@ tests/
 
 ```yaml
 - name: Run tests
-  run: npm test -- --reporter=junit --reporter=default --coverage
+  run: npm test -- --reporter=default --reporter=junit --outputFile.junit=junit.xml --coverage
 
 - name: Upload coverage
-  uses: codecov/codecov-action@v5
+  uses: codecov/codecov-action@v7.1.1
   with:
+    token: ${{ secrets.CODECOV_TOKEN }}
     files: ./coverage/lcov.info
 ```
 
@@ -1495,8 +1556,9 @@ tests/
     uv run pytest --junitxml=junit.xml --cov-report=xml
 
 - name: Upload coverage
-  uses: codecov/codecov-action@v5
+  uses: codecov/codecov-action@v7.1.1
   with:
+    token: ${{ secrets.CODECOV_TOKEN }}
     files: ./coverage.xml
 ```
 
@@ -1511,7 +1573,7 @@ tests/
   run: cargo nextest run --profile ci --no-fail-fast
 
 - name: Upload test results
-  uses: actions/upload-artifact@v7
+  uses: actions/upload-artifact@v7.0.2
   with:
     name: test-results
     path: target/nextest/ci/junit.xml
@@ -1529,21 +1591,21 @@ tests/
    npm install --save-dev vitest @vitest/ui @vitest/coverage-v8
    ```
 
-2. **Rename config file:**
-   ```bash
-   mv jest.config.ts vitest.config.ts
-   ```
+2. **Write `vitest.config.ts` and delete `jest.config.*`.** The formats differ, so renaming the file is not enough: `testEnvironment` → `environment`, `setupFilesAfterEnv` → `setupFiles`, `moduleNameMapper` → `resolve.alias`, `coverageThreshold.global` → `coverage.thresholds`, `collectCoverageFrom` → `coverage.include`. `transform` goes away.
 
 3. **Update test imports:**
    ```typescript
    // Before (Jest)
    import { describe, it, expect } from '@jest/globals';
 
-   // After (Vitest with globals)
-   // No import needed if globals: true in config
+   // After (Vitest)
+   import { describe, it, expect, vi } from 'vitest';
+   // or globals: true in the config and "types": ["vitest/globals"] in tsconfig.json
    ```
 
-4. **Update package.json scripts:**
+4. **Rename the API:** `jest.fn`/`spyOn`/`mock` → `vi.*`. Behaviour differences (mock hoisting, `mockReset`, module factories) are in `testing-plugin:vitest-testing`.
+
+5. **Update package.json scripts:**
    ```json
    {
      "scripts": {
@@ -1599,6 +1661,7 @@ Execute this pre-commit compliance check:
 2. If not found, auto-detect:
    - **infrastructure**: Has `terraform/`, `helm/`, `argocd/`, or `*.tf` files
    - **frontend**: Has `package.json` with vue/react dependencies
+   - **typescript**: Has any other `package.json` (`node` in an older standards file means the same). Use the frontend template without `helmlint`
    - **python**: Has `pyproject.toml` or `requirements.txt`
 3. Apply `--type` flag override if provided
 
@@ -1611,13 +1674,11 @@ Execute this pre-commit compliance check:
 
 ### Step 3: Verify hook versions against latest releases
 
-**CRITICAL**: Before flagging outdated hooks, verify latest releases using WebSearch or WebFetch:
+**CRITICAL**: Take the latest revs from the tool, not from a pinned list or memory. After writing or auditing the config, run `pre-commit autoupdate`, then `pre-commit validate-config .pre-commit-config.yaml`. A new config written from a template with older revs moved `pre-commit-hooks` v5.0.0 to v6.0.0, `conventional-pre-commit` v4.3.0 to v4.5.0 and `actionlint` v1.7.7 to v1.7.12 in one run.
 
-1. **pre-commit-hooks**: [GitHub releases](https://github.com/pre-commit/pre-commit-hooks/releases)
-2. **conventional-pre-commit**: [GitHub releases](https://github.com/compilerla/conventional-pre-commit/releases)
-3. **biome**: [GitHub releases](https://github.com/biomejs/biome/releases)
-4. **ruff-pre-commit**: [GitHub releases](https://github.com/astral-sh/ruff-pre-commit/releases)
-5. **gitleaks**: [GitHub releases](https://github.com/gitleaks/gitleaks/releases)
+`autoupdate` takes the newest tag **reachable from the hook repo's default branch** (git describe on its HEAD), not the newest release. A release tagged off a side branch is invisible to it, so it can propose a *downgrade*: gitleaks v8.30.1 is not on gitleaks' `master`, and autoupdate turns a current `v8.30.1` into `v8.30.0`. It also proposes pre-releases (helm-docs v1.16.1 → v1.17.0-rc1). Reject every proposed rev that is older than the one in the config or a pre-release, and keep the current rev.
+
+`autoupdate` cannot resolve a `repo: local` hook; read a local hook's version from where it is pinned (for a Biome hook, `package.json`). Use WebSearch or WebFetch on a hook repo's releases page only when `autoupdate` fails for it. For `--check-only`, run it on a copy (`cp .pre-commit-config.yaml /tmp/pc.yaml && pre-commit autoupdate --config /tmp/pc.yaml`, then `diff .pre-commit-config.yaml /tmp/pc.yaml`), so the audit writes nothing.
 
 
 ### Step 4: Analyze compliance
@@ -1627,9 +1688,10 @@ Compare existing configuration against the project standards in :
 **Required Base Hooks (All Projects):**
 - `pre-commit-hooks` v5.0.0+ with: trailing-whitespace, end-of-file-fixer, check-yaml, check-json, check-merge-conflict, check-added-large-files
 - `conventional-pre-commit` v4.3.0+ with commit-msg stage
+- `default_install_hook_types` listing `pre-commit` and `commit-msg`, plus `default_stages: [pre-commit]` whenever `commit-msg` is installed. Flag a missing `default_stages` as WARN: without it every unstaged file hook runs at both installed stages, so each commit runs the hook list twice
 
 **Frontend-specific:**
-- `biome` (pre-commit) v0.4.0+
+- `biome` (pre-commit) v2.0.0+, `rev` equal to the version in `package.json` and no `additional_dependencies`; or a local hook that runs the `package.json` version
 - `helmlint` (if helm/ directory exists)
 
 **Infrastructure-specific:**
@@ -1639,7 +1701,7 @@ Compare existing configuration against the project standards in :
 - `gitleaks` v8.22.1+
 
 **Python-specific:**
-- `ruff-pre-commit` v0.8.4+ (ruff, ruff-format)
+- `ruff-pre-commit` v0.11.10+ (ruff-check, ruff-format; the `ruff` id is a legacy alias of `ruff-check`)
 - `gitleaks` v8.22.1+
 
 
@@ -1656,6 +1718,10 @@ Config File: .pre-commit-config.yaml ([found|missing])
 Hook Status:
   [hook-name]     [version]   [PASS|WARN|FAIL] ([details])
 
+Hook Types:
+  default_install_hook_types  [pre-commit, commit-msg]  [PASS|FAIL]
+  default_stages              [pre-commit]              [PASS|WARN] (missing: file hooks run twice per commit)
+
 Outdated Hooks:
   - [hook]: [current] -> [standard]
 
@@ -1670,9 +1736,9 @@ If `--fix` flag is set or user confirms:
 1. **Missing config file**: Create from standard template for detected project type
 2. **Missing hooks**: Add required hooks with standard versions
 3. **Outdated versions**: Update `rev:` values to standard versions
-4. **Missing hook types**: Add `default_install_hook_types` with `pre-commit` and `commit-msg`
+4. **Missing hook types**: Add `default_install_hook_types` with `pre-commit` and `commit-msg`, and `default_stages: [pre-commit]` beside it. Keep the explicit `stages: [commit-msg]` on conventional-pre-commit or commitizen hooks
 
-After modification, run `pre-commit install --install-hooks` to install hooks.
+After modification, run `pre-commit install --install-hooks`. `default_install_hook_types` makes that one command install both hook types; see  for why `default_stages` is needed.
 
 
 ### Step 7: Update standards tracking
@@ -1685,12 +1751,14 @@ project_type: "[detected]"
 last_configured: "[timestamp]"
 components:
   pre-commit: "2025.1"
+checked:
+  pre-commit: "[YYYY-MM-DD]"
 ```
 
 
 ## Error Handling
 
-- **No git repository**: Warn but continue (pre-commit still useful)
+- **No git repository**: Write the config, but `pre-commit install` and `pre-commit run` fail outside a git repository; tell the user to initialise one first
 - **Invalid YAML**: Report parse error, offer to replace with template
 - **Unknown hook repos**: Skip (do not remove custom hooks)
 - **Permission errors**: Report and suggest manual fix
@@ -1714,10 +1782,10 @@ Standard pre-commit configuration for repository compliance.
 |------|---------|---------|
 | pre-commit-hooks | v6.0.0 | Core hooks (trailing-whitespace, check-yaml, etc.) |
 | conventional-pre-commit | v4.4.0 | Conventional commit message validation |
-| biome | v2.4.16 | Code formatting and linting (JS, TS, JSON) |
+| biome | v2.6.11 | Code formatting and linting (JS, TS, JSON) |
 | gruntwork pre-commit | v0.1.30 | helmlint, tflint (infrastructure only) |
 | actionlint | v1.7.12 | GitHub Actions validation (infrastructure only) |
-| helm-docs | v1.14.2 | Helm documentation (infrastructure only) |
+| helm-docs | v1.16.1 | Helm documentation (infrastructure only) |
 | gitleaks | v8.30.1 | Secret scanning (recommended) |
 
 
@@ -1732,6 +1800,7 @@ Required hooks for frontend applications:
 default_install_hook_types:
   - pre-commit
   - commit-msg
+default_stages: [pre-commit]
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -1749,16 +1818,15 @@ repos:
       - id: detect-private-key
 
   - repo: https://github.com/compilerla/conventional-pre-commit
-    rev: v4.4.0
+    rev: v4.5.0
     hooks:
       - id: conventional-pre-commit
         stages: [commit-msg]
 
   - repo: https://github.com/biomejs/pre-commit
-    rev: v2.4.16
+    rev: v2.6.11
     hooks:
-      - id: biome-check
-        additional_dependencies: ["@biomejs/biome@2.4.16"]
+      - id: biome-check # the tag installs the Biome of the same number
 
   # Optional: If project has Helm charts
   - repo: https://github.com/gruntwork-io/pre-commit
@@ -1777,6 +1845,7 @@ Required hooks for infrastructure (Terraform, Helm, ArgoCD):
 default_install_hook_types:
   - pre-commit
   - commit-msg
+default_stages: [pre-commit]
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -1794,7 +1863,7 @@ repos:
       - id: check-added-large-files
 
   - repo: https://github.com/compilerla/conventional-pre-commit
-    rev: v4.4.0
+    rev: v4.5.0
     hooks:
       - id: conventional-pre-commit
         stages: [commit-msg]
@@ -1811,7 +1880,7 @@ repos:
       - id: actionlint
 
   - repo: https://github.com/norwoodj/helm-docs
-    rev: v1.14.2
+    rev: v1.16.1
     hooks:
       - id: helm-docs
         args:
@@ -1832,6 +1901,7 @@ Required hooks for Python projects:
 default_install_hook_types:
   - pre-commit
   - commit-msg
+default_stages: [pre-commit]
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -1847,15 +1917,15 @@ repos:
       - id: detect-private-key
 
   - repo: https://github.com/compilerla/conventional-pre-commit
-    rev: v4.4.0
+    rev: v4.5.0
     hooks:
       - id: conventional-pre-commit
         stages: [commit-msg]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.15
+    rev: v0.17.8
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix]
       - id: ruff-format
 
@@ -1884,6 +1954,11 @@ Every repository MUST have these hooks:
 2. **conventional-pre-commit** (v4.4.0+)
    - `conventional-pre-commit` in `commit-msg` stage
 
+3. **Hook-type settings**
+   - `default_install_hook_types` lists `pre-commit` and `commit-msg`
+   - `default_stages: [pre-commit]` is set whenever `commit-msg` is installed
+     (WARN when missing: every file hook runs twice per commit)
+
 
 ### Status Levels
 
@@ -1908,7 +1983,7 @@ When checking versions:
 
 ### Frontend Apps
 
-Exclude Kubernetes/Helm templates from YAML/prettier checks:
+Exclude Kubernetes/Helm templates from YAML checks:
 
 ```yaml
 exclude: ^(helm/templates/|skaffold/|k8s/).*\.ya?ml$
@@ -1934,15 +2009,26 @@ No special exclusions needed for standard Python projects.
 After configuring `.pre-commit-config.yaml`:
 
 ```bash
-pre-commit install
-pre-commit install --hook-type commit-msg
-```
-
-Or simply:
-
-```bash
 pre-commit install --install-hooks
 ```
+
+`default_install_hook_types` makes that one command install both the
+`pre-commit` and `commit-msg` hook types; `--install-hooks` also builds the hook
+environments up front. Without `default_install_hook_types`, plain
+`pre-commit install` installs only the `pre-commit` type and commit-msg hooks
+never run.
+
+
+### Why `default_stages: [pre-commit]`
+
+A hook with no `stages` key runs at every installed stage. Once the
+`commit-msg` type is installed, every file hook (whitespace fixers,
+`check-yaml`, `gitleaks`, …) runs twice per commit, once at pre-commit and again
+at commit-msg, which doubles the time and prints the hook list twice.
+`default_stages: [pre-commit]` confines unstaged hooks to the pre-commit stage;
+the message hooks keep their explicit `stages: [commit-msg]`. Write it whenever
+`commit-msg` is among the installed hook types (observed with pre-commit 4.6.2
+and pre-commit-hooks v6.0.0, #2824).
 
 
 ## Updating
@@ -1953,7 +2039,42 @@ To update all hooks to latest versions:
 pre-commit autoupdate
 ```
 
-Then verify versions match project standards.
+Then verify versions match project standards. `autoupdate` skips `repo: local`
+hooks and accepts `--config <file>`, so an audit can run it on a copy and diff
+without touching the real config.
+
+
+## Gitleaks and documentation placeholders
+
+gitleaks' default `curl-auth-header` rule matches an API-key header in a docs
+`curl` example, so a README or usage page with a placeholder key blocks the
+commit that adds it (three hits on one `docs/usage.md`). Allowlist the
+placeholder string, not the file, so a real key in the same file is still caught:
+
+```toml
+
+# .gitleaks.toml
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documentation placeholders, not credentials"
+regexes = ['''YOUR_API_KEY''', '''your_api_key''']
+```
+
+`gitleaks git --staged -c .gitleaks.toml` reports `no leaks found` with
+this file and exits 1 without it. The pre-commit hook scans staged changes, so a
+placeholder committed before the hook existed surfaces only when a later commit
+touches that text.
+
+
+## First commit after adding hooks
+
+`trailing-whitespace` and `end-of-file-fixer` rewrite every file a commit
+touches, not just the changed lines. The first commit that stages an old file
+fails with "files were modified by this hook"; `git add -- <paths>` the rewrite
+and commit again. Expect the whole-file diff, and expect it to conflict with
+another open PR that edits the same file.
 
 ---
 
@@ -1981,7 +2102,7 @@ Verify latest versions before reporting outdated actions:
 6. `docker/login-action` - [releases](https://github.com/docker/login-action/releases)
 7. `docker/metadata-action` - [releases](https://github.com/docker/metadata-action/releases)
 8. `reproducible-containers/buildkit-cache-dance` - [releases](https://github.com/reproducible-containers/buildkit-cache-dance/releases)
-9. `google-github-actions/release-please-action` - [releases](https://github.com/google-github-actions/release-please-action/releases)
+9. `googleapis/release-please-action` - [releases](https://github.com/googleapis/release-please-action/releases)
 
 Use WebSearch or WebFetch to verify current versions.
 
@@ -1990,15 +2111,20 @@ Use WebSearch or WebFetch to verify current versions.
 
 1. Check for `.github/workflows/` directory
 2. List all workflow files (*.yml, *.yaml)
-3. Categorize workflows by purpose (container build, test, release)
+3. Categorize workflows by purpose (container build, test, release, renovate)
+4. Read the repo owner from `git remote get-url origin`. An owner of `laurigates` means the account-wide `laurigates-renovate` App autodiscovers the repo and already runs Renovate for it
 
 Determine required workflows based on project type:
 
 | Project Type | Required Workflows |
 |--------------|-------------------|
-| Frontend | container-build, release-please, renovate (optional: claude-auto-fix) |
-| Python | container-build, release-please, test, renovate (optional: claude-auto-fix) |
-| Infrastructure | release-please, renovate (optional: docs, claude-auto-fix) |
+| Frontend | container-build†, release-please (optional: claude-auto-fix) |
+| Python | container-build†, release-please, test (optional: claude-auto-fix) |
+| Infrastructure | release-please (optional: docs, claude-auto-fix) |
+
+† Only when a `Dockerfile` or `Containerfile` exists: a PyPI, `uvx`, npm or static-host project has nothing to build.
+
+Renovate is not a per-project-type requirement; where it runs depends on the repo owner (see the Renovate Workflow Checks table). A repo the `laurigates-renovate` App covers needs no Renovate workflow at all. A repo in an org the App does not cover gets the reusable Renovate caller from .
 
 
 ### Step 3: Analyze workflow compliance
@@ -2007,13 +2133,13 @@ Determine required workflows based on project type:
 
 | Check | Standard | Severity |
 |-------|----------|----------|
-| checkout action | v6 | WARN if older |
+| checkout action | v7 | WARN if older |
 | build-push action | v7 | WARN if older |
 | Multi-platform | amd64 + arm64 | WARN if missing |
 | Registry | GHCR (ghcr.io) | INFO |
 | Caching | GHA cache enabled | WARN if missing |
 | Permissions | Explicit | WARN if missing |
-| `id-token: write` | Required when provenance/SBOM enabled | WARN if missing |
+| `id-token: write` | Only for keyless signing (cosign, `actions/attest`); BuildKit provenance/SBOM do not need it | WARN if a signing step lacks it |
 | Cache scope | Explicit `scope=` when multiple build jobs | WARN if missing |
 | Dead metadata tags | No `type=schedule` without schedule trigger | INFO |
 | Semver regex escaping | Dots escaped in `type=match` patterns (`\d+\.\d+`) | WARN if unescaped |
@@ -2026,26 +2152,37 @@ Determine required workflows based on project type:
 
 | Check | Standard | Severity |
 |-------|----------|----------|
-| Action version | v4 | WARN if older |
-| Token | MY_RELEASE_PLEASE_TOKEN | WARN if GITHUB_TOKEN |
-| Permissions | contents: write, pull-requests: write | FAIL if missing |
+| Action version | v5 | WARN if older |
+| Token | App token (`create-github-app-token`) or MY_RELEASE_PLEASE_TOKEN | WARN if GITHUB_TOKEN |
+| Permissions | `contents: write`, `pull-requests: write` for a `GITHUB_TOKEN` or PAT step; `contents: read` for an App token (`GITHUB_TOKEN` unused) | FAIL if a `GITHUB_TOKEN`/PAT step lacks them |
 
 **Test Workflow Checks:**
 
 | Check | Standard | Severity |
 |-------|----------|----------|
-| Node version | 22 | WARN if older |
+| Node version | A supported LTS line: 24 or 26 (22 is maintenance-only until April 2027) | WARN if older |
 | Linting | npm run lint | WARN if missing |
 | Type check | npm run typecheck | WARN if missing |
 | Coverage | Coverage upload | INFO |
 
 **Renovate Workflow Checks:**
 
+Decide coverage first, from the owner read in Step 2:
+
+| Repo owner | Per-repo Renovate workflow | Verdict |
+|------------|----------------------------|---------|
+| `laurigates` (App-covered) | Absent | PASS — the `laurigates-renovate` App runs Renovate |
+| `laurigates` (App-covered) | Present (`renovatebot/github-action` or a reusable Renovate caller) | WARN: duplicate Renovate identity — two dependency dashboards contend on the same `renovate/*` branches; recommend removing the workflow |
+| Any other org | Absent | INFO — recommend the reusable caller |
+| Any other org | Present | Run the per-repo checks |
+
+Per-repo checks, only for a repo the App does not cover:
+
 | Check | Standard | Severity |
 |-------|----------|----------|
 | RENOVATE_REPOSITORIES env var | Must be set (`${{ github.repository }}`) | FAIL if missing |
-| checkout action | v6 | WARN if older |
-| renovatebot/github-action | Minor-pinned (e.g., v46.1.0), not major tag | WARN if major-only |
+| checkout action | v7 | WARN if older |
+| renovatebot/github-action | Full version (e.g., v48.0.4), not major tag | WARN if major-only |
 | Uses reusable workflow | Preferred (except infrastructure) | INFO if standalone |
 
 **Claude Auto-Fix Workflow Checks (if present):**
@@ -2054,7 +2191,8 @@ Determine required workflows based on project type:
 |-------|----------|----------|
 | workflow_run trigger | Monitors at least one workflow | WARN if misconfigured |
 | Loop prevention | Skips fix(auto): commits | FAIL if missing |
-| Deduplication | Caps open auto-fix PRs | WARN if missing |
+| Fork guard | `workflow_run.head_repository.full_name == github.repository` in the job `if:` | WARN if missing |
+| Deduplication | Caps open auto-fix PRs, counted by `headRefName` prefix (`--search "head:auto-fix/"` finds none) | WARN if missing |
 | Claude Code Action | anthropics/claude-code-action@v1 | WARN if older |
 | OAuth token | CLAUDE_CODE_OAUTH_TOKEN secret | FAIL if missing |
 | Permissions | Minimal required set | WARN if excessive |
@@ -2075,6 +2213,7 @@ For the report format, see .
 2. **Outdated actions**: Update version numbers
 3. **Missing multi-platform**: Add platforms to build-push
 4. **Missing caching**: Add GHA cache configuration
+5. **Duplicate Renovate identity**: Delete the per-repo Renovate workflow only after the user confirms, since `--fix` never removes a workflow on its own
 
 For standard templates (container build, test workflow), see .
 
@@ -2086,6 +2225,8 @@ Update `.project-standards.yaml`:
 ```yaml
 components:
   workflows: "2025.1"
+checked:
+  workflows: "[YYYY-MM-DD]"
 ```
 
 
@@ -2101,20 +2242,25 @@ Project Type: frontend (detected)
 Workflows Directory: .github/workflows/ (found)
 
 Workflow Status:
-  container-build.yml   [PASS | MISSING]
+  container-build.yml   [PASS | MISSING | N/A (no Dockerfile)]
   release-please.yml    [PASS | MISSING]
   test.yml              [PASS | MISSING]
 
 container-build.yml Checks:
-  checkout              v6              [PASS | OUTDATED]
+  checkout              v7              [PASS | OUTDATED]
   build-push-action     v7              [PASS | OUTDATED]
   Multi-platform        amd64,arm64     [PASS | MISSING]
   Caching               GHA cache       [PASS | MISSING]
   Permissions           Explicit        [PASS | MISSING]
 
 release-please.yml Checks:
-  Action version        v4              [PASS | OUTDATED]
-  Token                 MY_RELEASE...   [PASS | WRONG TOKEN]
+  Action version        v5              [PASS | OUTDATED]
+  Token                 App / PAT       [PASS | WRONG TOKEN]
+  Permissions           per token       [PASS | MISSING (GITHUB_TOKEN/PAT only)]
+
+Renovate:
+  Owner                 laurigates      [App-covered | not covered]
+  Per-repo workflow     renovate.yml    [PASS (absent) | WARN duplicate Renovate identity]
 
 Missing Workflows:
   - test.yml (recommended for frontend projects)
@@ -2126,12 +2272,14 @@ Overall: X issues found
 ## Container Build Template
 
 ```yaml
-name: Build Container
+name: "Container: Build"
 
 on:
   push:
     branches: [main]
-    tags: ['v*.*.*']
+    tags:
+      - 'v*.*.*'
+      - '*-v*.*.*'   # release-please component tags, matched by type=match below
   pull_request:
     branches: [main]
 
@@ -2146,14 +2294,13 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write  # Required for provenance/SBOM attestations
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7.0.1
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@v4.8.0
         if: github.event_name != 'pull_request'
         with:
           registry: ${{ env.REGISTRY }}
@@ -2161,7 +2308,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
@@ -2177,7 +2324,7 @@ jobs:
             type=match,pattern=.*-v(\d+),group=1
 
       - id: build-push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -2193,12 +2340,12 @@ jobs:
       - name: Job summary
         if: always()
         run: |
-          echo "## Container Build" >> $GITHUB_STEP_SUMMARY
-          echo "- **Image**: \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **Digest**: \`${{ steps.build-push.outputs.digest }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **Tags**:" >> $GITHUB_STEP_SUMMARY
+          echo "## Container Build" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Image**: \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Digest**: \`${{ steps.build-push.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tags**:" >> "$GITHUB_STEP_SUMMARY"
           echo '${{ steps.meta.outputs.tags }}' | while read -r tag; do
-            echo "  - \`$tag\`" >> $GITHUB_STEP_SUMMARY
+            echo "  - \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
           done
 ```
 
@@ -2227,7 +2374,7 @@ For persisting BuildKit `--mount=type=cache` mounts across CI runs:
 ```yaml
 - name: Cache BuildKit mounts
   id: cache
-  uses: actions/cache@v5
+  uses: actions/cache@v6.1.0
   with:
     path: buildkit-cache
     key: ${{ runner.os }}-buildkit-${{ hashFiles('package.json', 'bun.lock') }}
@@ -2235,7 +2382,7 @@ For persisting BuildKit `--mount=type=cache` mounts across CI runs:
       ${{ runner.os }}-buildkit-
 
 - name: Inject BuildKit cache mounts
-  uses: reproducible-containers/buildkit-cache-dance@v3.3.0
+  uses: reproducible-containers/buildkit-cache-dance@v3.4.0
   with:
     cache-map: |
       {
@@ -2251,7 +2398,7 @@ For persisting BuildKit `--mount=type=cache` mounts across CI runs:
 ## Test Workflow Template (Node)
 
 ```yaml
-name: Tests
+name: "Test: Suite"
 
 on:
   push:
@@ -2259,15 +2406,18 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '22'
+          node-version: '26'
           cache: 'npm'
 
       - run: npm ci
@@ -2279,8 +2429,14 @@ jobs:
 
 ## Renovate Caller Workflow Template
 
+Only for a repo whose org the account-wide `laurigates-renovate` App does not
+cover, such as `ForumViriumHelsinki`. A `laurigates/*` repo gets Renovate from
+the App, and adding this caller there creates a duplicate Renovate identity: a
+second dependency dashboard and a second runner contending on the same
+`renovate/*` branches.
+
 ```yaml
-name: Renovate
+name: "Renovate: Run"
 
 on:
   schedule:
@@ -2319,12 +2475,12 @@ jobs:
 ## Claude Auto-Fix Workflow Template
 
 ```yaml
-name: Claude Auto-fix CI Failures
+name: "Auto-fix: CI failures"
 
 on:
   workflow_run:
-    # Customize: list the CI workflow names to monitor for failures
-    workflows: ["CI"]
+    # Customize: the exact `name:` of each CI workflow to monitor for failures
+    workflows: ["Test: Suite"]
     types: [completed]
 
   # Manual trigger for testing — provide the failed run ID
@@ -2345,11 +2501,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
-    # Only run on failures, skip auto-fix commits (loop prevention)
+    # Only run on failures, skip auto-fix commits (loop prevention) and runs from
+    # forks: workflow_run has a write token and secrets, and a fork controls the logs
     if: >
       (github.event_name == 'workflow_dispatch') ||
       (
         github.event.workflow_run.conclusion == 'failure' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
         !startsWith(github.event.workflow_run.head_commit.message, 'fix(auto):')
       )
 
@@ -2363,7 +2521,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_branch || github.ref }}
           fetch-depth: 0
@@ -2376,9 +2534,9 @@ jobs:
       # - Code generation or build prerequisites
       #
       # Examples:
-      #   - uses: actions/setup-node@v6
+      #   - uses: actions/setup-node@v7.2.0
       #     with:
-      #       node-version: '22'
+      #       node-version: '26'
       #   - run: npm ci
 
       - name: Gather failure context
@@ -2441,11 +2599,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # Filter by branch prefix here: a search for `head:auto-fix/` does not
+          # match branches that only start with it, so the cap would never apply
           EXISTING_PRS=$(gh pr list \
-            --search "auto-fix in:title head:auto-fix/" \
             --state open \
-            --json number \
-            -q 'length')
+            --limit 200 \
+            --json headRefName \
+            -q '[.[] | select(.headRefName | startswith("auto-fix/"))] | length')
 
           if [ "${EXISTING_PRS}" -gt "2" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -2456,7 +2616,7 @@ jobs:
 
       - name: Run Claude auto-fix analysis
         if: steps.dedup.outputs.skip != 'true'
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
@@ -2528,23 +2688,25 @@ jobs:
 
             Create issue with `gh issue create`:
             - Title: `CI failure: {workflow name} on {branch}` (under 70 chars)
-            - Labels: `bug,ci-failure`
+            - Labels: `bug,ci-failure` (leave out any the repo does not have; `gh issue create` fails on an unknown label)
             - Body: failure summary, root cause, link to run, suggested approach, why not auto-fixed
 
             If PR failure, comment on PR #${{ steps.context.outputs.pr_number }} with issue link.
 
-            ### Important Rules
+            ### Constraints (this run is unattended — nobody can answer a question, so act on these rather than asking)
 
-            - Do NOT force push or rewrite history
-            - Do NOT modify workflow files (.github/workflows/)
-            - Do NOT add new dependencies without strong justification
-            - Do NOT make unrelated changes
-            - If in doubt, prefer opening an issue
-            - Use the project conventions from CLAUDE.md
+            - No force-push or history rewrite: the branch may already be checked out by a reviewer, and a rewrite destroys their view of what failed.
+            - Leave `.github/workflows/` alone: the token this job runs with cannot push workflow-file changes, and those files need a human change anyway.
+            - No new dependencies unless the failure is literally a missing one: a dependency added by a bot lands unreviewed in the lockfile.
+            - Fix only what the failing job reported. Note any unrelated bug you notice in the PR body as a follow-up instead of changing it.
+            - Follow the project conventions in CLAUDE.md.
+            - When you are unsure the fix is right, open the issue (Step 3B) and stop.
 
+          # opus is an alias for the current Opus generation; set --effort explicitly — it is the cost lever and the harness default is high.
           claude_args: |
-            --model claude-sonnet-4-6
-            --allowedTools "Edit,MultiEdit,Write,Read,Glob,Grep,Bash(npm:*),Bash(npx:*),Bash(yarn:*),Bash(pnpm:*),Bash(bun:*),Bash(bunx:*),Bash(pip:*),Bash(python:*),Bash(cargo:*),Bash(go:*),Bash(make:*),Bash(just:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git branch:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git switch:*),Bash(git checkout -b:*),Bash(gh issue create:*),Bash(gh issue list:*),Bash(gh issue comment:*),Bash(gh pr create:*),Bash(gh pr list:*),Bash(gh pr comment:*),Bash(gh pr view:*),Bash(gh run view:*),Bash(gh run list:*),Bash(ls:*),Bash(find:*),Bash(grep:*),Bash(cat:*)"
+            --model opus
+            --effort low
+            --allowedTools "Edit,Write,Read,Glob,Grep,Bash(npm:*),Bash(npx:*),Bash(yarn:*),Bash(pnpm:*),Bash(bun:*),Bash(bunx:*),Bash(pip:*),Bash(python:*),Bash(cargo:*),Bash(go:*),Bash(make:*),Bash(just:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git branch:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git switch:*),Bash(git checkout -b:*),Bash(gh issue create:*),Bash(gh issue list:*),Bash(gh issue comment:*),Bash(gh pr create:*),Bash(gh pr list:*),Bash(gh pr comment:*),Bash(gh pr view:*),Bash(gh run view:*),Bash(gh run list:*),Bash(ls:*),Bash(find:*),Bash(grep:*),Bash(cat:*)"
             --max-turns 50
 ```
 
@@ -2571,7 +2733,7 @@ Check for framework indicators:
 | `vitest.config.*` with coverage | Vitest | @vitest/coverage-v8 |
 | `jest.config.*` with coverage | Jest | Built-in |
 | `pyproject.toml` [tool.coverage] | pytest | pytest-cov |
-| `.cargo/config.toml` with coverage | Rust | cargo-llvm-cov |
+| `Cargo.toml`, and `llvm-cov` in CI or `.cargo/config.toml` | Rust | cargo-llvm-cov |
 
 Use WebSearch or WebFetch to verify latest versions of coverage tools before configuring.
 
@@ -2584,14 +2746,14 @@ For the detected framework, check configuration completeness:
 - [ ] Coverage provider configured (`v8` or `istanbul`)
 - [ ] Coverage reporters configured (`text`, `json`, `html`, `lcov`)
 - [ ] Thresholds set for lines, functions, branches, statements
-- [ ] Exclusions configured (node_modules, dist, tests, config files)
+- [ ] `include` set to the source files
 - [ ] Output directory specified
 
 **Jest:**
 - [ ] `collectCoverage` enabled
 - [ ] `coverageProvider` set (`v8` or `babel`)
 - [ ] `collectCoverageFrom` patterns configured
-- [ ] `coverageThresholds` configured
+- [ ] `coverageThreshold` configured (singular; the plural is ignored with a warning)
 - [ ] `coverageReporters` configured
 
 **pytest:**
@@ -2602,7 +2764,7 @@ For the detected framework, check configuration completeness:
 
 **Rust (cargo-llvm-cov):**
 - [ ] `cargo-llvm-cov` installed
-- [ ] Coverage configuration in workspace
+- [ ] Threshold enforced (`--fail-under-lines`)
 - [ ] HTML/LCOV output configured
 
 
@@ -2614,13 +2776,13 @@ Print a formatted compliance report:
 Code Coverage Compliance Report
 ================================
 Project: [name]
-Framework: [Vitest 2.x | pytest 8.x | cargo-llvm-cov 0.6.x]
+Framework: [Vitest 5.x | pytest 9.x | cargo-llvm-cov 0.x]
 
 Coverage Configuration:
   Provider                @vitest/coverage-v8        [CONFIGURED | MISSING]
   Reporters               text, json, html, lcov     [ALL | PARTIAL]
   Output directory        coverage/                  [CONFIGURED | DEFAULT]
-  Exclusions              node_modules, dist, tests  [CONFIGURED | INCOMPLETE]
+  Include                 src/**                     [CONFIGURED | MISSING]
 
 Thresholds:
   Lines                   80%                        [PASS | LOW | NOT SET]
@@ -2661,6 +2823,8 @@ components:
   coverage_provider: "[v8|istanbul|pytest-cov|llvm-cov]"
   coverage_reporters: ["text", "json", "html", "lcov"]
   coverage_ci: "codecov"
+checked:
+  coverage: "[YYYY-MM-DD]"
 ```
 
 
@@ -2740,27 +2904,19 @@ export default defineConfig({
         statements: 80,
       },
 
+      // Load-bearing: pins the denominator to source files (see below)
       include: ['src/**/*.{js,ts,jsx,tsx}'],
 
-      exclude: [
-        'node_modules/',
-        'dist/',
-        'tests/',
-        '**/*.config.*',
-        '**/*.d.ts',
-        '**/*.test.*',
-        '**/*.spec.*',
-        '**/types/',
-        '**/__tests__/',
-      ],
-
-      clean: true,
-      all: true,
-      skipFull: false,
+      // Test files are left out by themselves
+      exclude: ['**/*.d.ts', '**/types/**'],
     },
   },
 });
 ```
+
+**Vitest 4 removed `coverage.all`** (and `coverage.extensions`). It now reports only the files the tests loaded, unless `coverage.include` is set. An `all: true` left in a v4 config is silently ignored, so the config looks correct while the denominator stays unpinned. Use `include` in its place.
+
+Without `include`, the denominator is the test suite's import graph, not the codebase. A PR that adds *only tests* can then lower the measured figure and fail its own threshold. The first test that imports a module with many untested siblings pulls them in at near-zero coverage (observed: 61.8% → 42.0% against 60% thresholds, with no regression). Treat thresholds as a ratchet. A change of basis, such as adding `include`, goes in its own commit that states the old and new figures.
 
 
 ### Package.json Scripts
@@ -2769,11 +2925,12 @@ export default defineConfig({
 {
   "scripts": {
     "test:coverage": "vitest run --coverage",
-    "coverage:report": "open coverage/index.html",
-    "coverage:check": "vitest run --coverage --reporter=json"
+    "coverage:report": "open coverage/index.html"
   }
 }
 ```
+
+`test:coverage` exits non-zero below a threshold, so CI needs no separate check.
 
 
 ## Jest Coverage Configuration
@@ -2806,7 +2963,8 @@ const config: Config = {
     'lcov',
   ],
 
-  coverageThresholds: {
+  // Singular: `coverageThresholds` only prints a warning and enforces nothing
+  coverageThreshold: {
     global: {
       lines: 80,
       functions: 80,
@@ -2874,8 +3032,9 @@ precision = 2
 show_missing = true
 fail_under = 80
 
-exclude_lines = [
-    "pragma: no cover",
+
+# Added to the defaults; `exclude_lines` would replace them
+exclude_also = [
     "def __repr__",
     "def __str__",
     "if __name__ == .__main__.:",
@@ -2915,19 +3074,11 @@ cargo install cargo-llvm-cov --locked
 [alias]
 coverage = "llvm-cov --html --open"
 coverage-lcov = "llvm-cov --lcov --output-path lcov.info"
+coverage-check = "llvm-cov --fail-under-lines 80 --ignore-filename-regex generated/"
 ```
 
-
-### `Cargo.toml` Coverage Metadata
-
-```toml
-[package.metadata.coverage]
-exclude = [
-    "tests/*",
-    "benches/*",
-    "examples/*",
-]
-```
+cargo-llvm-cov reads no exclusions from `Cargo.toml`. It leaves out `tests/`,
+`examples/` and `benches/` by itself; name others with `--ignore-filename-regex`.
 
 
 ### Run Coverage
@@ -2953,7 +3104,7 @@ cargo coverage-lcov
   run: npm run test:coverage
 
 - name: Upload coverage to Codecov
-  uses: codecov/codecov-action@v4
+  uses: codecov/codecov-action@v7.1.1
   with:
     token: ${{ secrets.CODECOV_TOKEN }}
     files: ./coverage/lcov.info
@@ -2962,7 +3113,7 @@ cargo coverage-lcov
     fail_ci_if_error: true
 
 - name: Upload coverage artifacts
-  uses: actions/upload-artifact@v4
+  uses: actions/upload-artifact@v7.0.2
   if: always()
   with:
     name: coverage-report
@@ -2977,7 +3128,7 @@ cargo coverage-lcov
   run: uv run pytest --cov --cov-report=xml --cov-report=html
 
 - name: Upload coverage to Codecov
-  uses: codecov/codecov-action@v4
+  uses: codecov/codecov-action@v7.1.1
   with:
     token: ${{ secrets.CODECOV_TOKEN }}
     files: ./coverage/coverage.xml
@@ -2986,7 +3137,7 @@ cargo coverage-lcov
     fail_ci_if_error: true
 
 - name: Upload coverage artifacts
-  uses: actions/upload-artifact@v4
+  uses: actions/upload-artifact@v7.0.2
   if: always()
   with:
     name: coverage-report
@@ -3004,7 +3155,7 @@ cargo coverage-lcov
   run: cargo llvm-cov --all-features --lcov --output-path lcov.info
 
 - name: Upload coverage to Codecov
-  uses: codecov/codecov-action@v4
+  uses: codecov/codecov-action@v7.1.1
   with:
     token: ${{ secrets.CODECOV_TOKEN }}
     files: ./lcov.info
@@ -3090,6 +3241,8 @@ Determine appropriate release-type from detected package files:
 
 - **node**: Has `package.json` (default for frontend/backend apps)
 - **python**: Has `pyproject.toml` without `package.json`
+- **rust**: Has `Cargo.toml` with a ` § Rust Workspaces)
+- **go**: Has `go.mod`
 - **helm**: Infrastructure with Helm charts
 - **simple**: Generic projects
 
@@ -3097,25 +3250,42 @@ Determine appropriate release-type from detected package files:
 ### Step 3: Analyze compliance
 
 **Workflow file checks**:
-- Action version: `googleapis/release-please-action@v4`
+- Action version: `googleapis/release-please-action@v5` (the portfolio
+  standard; v5's only breaking change is the node24 runtime, so a v4 workflow
+  upgrades without input changes)
 - Token: Uses a non-`GITHUB_TOKEN` release token. Accept **either** pattern:
   - **GitHub App token (preferred)** — `actions/create-github-app-token` mints
-    a token from `app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}` /
+    a token from `client-id: ${{ vars.RELEASE_PLEASE_CLIENT_ID }}` /
     `private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}`, passed as
     `token: ${{ steps.app-token.outputs.token }}`. Treat this as compliant —
     do **not** flag it to switch to `MY_RELEASE_PLEASE_TOKEN`.
   - **PAT (legacy)** — `token: ${{ secrets.MY_RELEASE_PLEASE_TOKEN }}`.
 - Trigger: Push to `main` branch
-- Permissions: `contents: write`, `pull-requests: write`
+- Permissions follow the token. With `token: ${{ secrets.MY_RELEASE_PLEASE_TOKEN }}`
+  or no `token:` (the action falls back to `GITHUB_TOKEN`), require
+  `contents: write` and `pull-requests: write`. With the GitHub App token the
+  release step authenticates as the App and `GITHUB_TOKEN` is unused, so
+  `permissions: contents: read` (or `{}`) is the least-privilege setting:
+  treat it as compliant and do **not** propose write scopes.
 
 **Config file checks**:
 - Valid release-type for project
 - changelog-sections includes `feat` and `fix`
-- Appropriate plugins (e.g., `node-workspace` for Node projects)
+- Appropriate plugins (`node-workspace` for a repo with npm workspaces; a single package needs none)
+- `python` with a committed `uv.lock`: a `toml` extra-file on `uv.lock` that
+  selects the project's own `[[package]]` entry. Without it every release PR
+  fails `uv sync --locked` / `uv lock --check`. A `release-lock.yml` (or any
+  workflow that runs `uv lock` on the release branch and pushes) is a WARN:
+  replace it with the extra-file. Entry shape and why:
+  `git-plugin:release-please-configuration` (`references/uv-lock.md`)
 
 **Manifest file checks**:
 - Valid JSON structure
 - Package paths match config
+- A `0.0.0` entry with no release tag for that package and no
+  `initial-version` on the matching config package is a FAIL: until the first
+  tag exists release-please ignores the manifest and falls back to its default
+  initial version, so the first release PR proposes `1.0.0`
 
 
 ### Step 4: Generate compliance report
@@ -3129,11 +3299,18 @@ For the report format, see .
 
 1. **Missing workflow**: Create from standard template
 2. **Missing config**: Create with detected release-type
-3. **Missing manifest**: Create with initial version `0.0.0`
-4. **Outdated action**: Update to v4
+3. **Missing manifest**: Create with `0.0.0` and set `initial-version` on the package in `release-please-config.json`
+   whenever the repo has no release tag yet: the version already in the
+   package file, or `0.1.0` for a pre-1.0 project. Without it the first
+   release is `1.0.0`
+4. **Outdated action**: Update to v5
 5. **Wrong token**: Use the GitHub App-token pattern (preferred) or
    `MY_RELEASE_PLEASE_TOKEN` — never `GITHUB_TOKEN`. A workflow already on
    `create-github-app-token` is compliant; leave it as-is.
+6. **`uv.lock` not bumped**: add to the root package's `extra-files`, with
+   `<name>` from `pyproject.toml`'s `[project]` table:
+   `{"type": "toml", "path": "uv.lock", "jsonpath": "$.package[?(@.name==='<name>' || @.name.value==='<name>')].version"}`.
+   Delete a relock workflow it replaces, and update CI comments that named it.
 
 For both token templates (App-token preferred, PAT legacy), see .
 
@@ -3145,6 +3322,8 @@ Update `.project-standards.yaml`:
 ```yaml
 components:
   release-please: "2025.1"
+checked:
+  release-please: "[YYYY-MM-DD]"
 ```
 
 
@@ -3153,12 +3332,20 @@ components:
 - **Release token (not `GITHUB_TOKEN`)** — a release PR needs a token that can
   trigger other workflows. Two patterns, App-token preferred:
   - **GitHub App token (preferred)** — `actions/create-github-app-token` reads
-    `RELEASE_PLEASE_APP_ID` (a repo/org **variable**) and
+    `RELEASE_PLEASE_CLIENT_ID` (a repo/org **variable**) and
     `RELEASE_PLEASE_PRIVATE_KEY` (a **secret**). For the laurigates org these
     credentials are pushed by gitops to repos flagged `release_please = true`,
     so this is the standard that matches every other repo.
   - **`MY_RELEASE_PLEASE_TOKEN` PAT (legacy)** — a personal-access-token secret
     in repository settings. Still valid, but diverges from the org standard.
+- **Tag listeners need the release token too** — a tag or release created
+  with `GITHUB_TOKEN` starts no other workflow, so a downstream build on
+  `push: tags` (binary dist, container publish) never runs. Use the App token
+  (or PAT) whenever anything listens on the tag, not only so release PRs get CI
+- **First release version** — with no release tag the manifest is ignored;
+  set `initial-version` in the config or the first release is `1.0.0`
+- **Rust workspaces** — the `# x-release-please-version` marker and the
+  `Cargo.lock` extra-file are in  § Rust Workspaces
 - CHANGELOG.md is managed by release-please - never edit manually
 - Version fields in package.json/pyproject.toml are managed automatically
 - Works with `conventional-pre-commit` hook for commit validation
@@ -3190,7 +3377,8 @@ Configuration Checks:
   Token           App token / MY_RELEASE_PLEASE_TOKEN    [PASS | WRONG TOKEN]
   Release type    node                                  [PASS | WRONG TYPE]
   Changelog       feat, fix sections                    [PASS | INCOMPLETE]
-  Plugin          node-workspace                        [PASS | MISSING]
+  Plugin          node-workspace (workspaces only)      [PASS | MISSING | N/A]
+  First release   tag or initial-version set            [PASS | 1.0.0 RISK]
 
 Overall: Fully compliant | X issues found
 ```
@@ -3203,8 +3391,10 @@ Overall: Fully compliant | X issues found
 
 This is the laurigates org standard. `create-github-app-token` mints a
 short-lived token from the `laurigates-release-please` GitHub App;
-`RELEASE_PLEASE_APP_ID` (variable) and `RELEASE_PLEASE_PRIVATE_KEY` (secret)
-are provisioned by gitops on repos flagged `release_please = true`.
+`RELEASE_PLEASE_CLIENT_ID` (variable) and `RELEASE_PLEASE_PRIVATE_KEY` (secret)
+are provisioned by gitops on repos flagged `release_please = true`. The action
+deprecates its older `app-id` input. Keep the SHA pin: actionlint 1.7.12
+rejects `client-id` on a version tag.
 
 ```yaml
 name: Release Please
@@ -3214,20 +3404,23 @@ on:
     branches:
       - main
 
+
+# The release step authenticates with the App token; GITHUB_TOKEN is unused,
+
+# so it gets read-only scope.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   release-please:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/create-github-app-token@v3
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app-token
         with:
-          app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
+          client-id: ${{ vars.RELEASE_PLEASE_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v5.0.3
         with:
           token: ${{ steps.app-token.outputs.token }}
 ```
@@ -3254,7 +3447,7 @@ jobs:
   release-please:
     runs-on: ubuntu-latest
     steps:
-      - uses: googleapis/release-please-action@v5
+      - uses: googleapis/release-please-action@v5.0.3
         with:
           token: ${{ secrets.MY_RELEASE_PLEASE_TOKEN }}
 ```
@@ -3274,10 +3467,12 @@ jobs:
         {"type": "deps", "section": "Dependencies"}
       ]
     }
-  },
-  "plugins": ["node-workspace"]
+  }
 }
 ```
+
+For npm workspaces, add `"plugins": ["node-workspace"]` at the top level and one
+`packages` entry per workspace.
 
 
 ### Manifest Template
@@ -3288,15 +3483,119 @@ jobs:
 }
 ```
 
-Version `0.0.0` is a placeholder — release-please updates it automatically.
+`0.0.0` is safe only once the repository has a release tag. Before the first
+tag, release-please ignores the manifest and falls back to its default initial
+version, so the first release PR proposes `1.0.0` even for a 0.x project with
+no breaking commits. When bootstrapping a repo with no release tag, also set
+`initial-version` on the package in `release-please-config.json` — the version
+already in the package file, or `0.1.0` for a pre-1.0 project:
+
+```json
+{
+  "packages": {
+    ".": {
+      "release-type": "node",
+      "initial-version": "0.1.0"
+    }
+  }
+}
+```
+
+After the first release the tag exists, the manifest is authoritative, and
+`initial-version` has no further effect.
+
+
+### Rust Workspaces
+
+A Cargo workspace that keeps its version in `[workspace.package]` uses
+`release-type: simple` with `Cargo.toml` as an extra file, and marks the
+version line so release-please knows which line to rewrite:
+
+```json
+{
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "initial-version": "0.1.0",
+      "extra-files": ["Cargo.toml"]
+    }
+  }
+}
+```
+
+```toml
+[workspace.package]
+version = "0.1.0" # x-release-please-version
+```
+
+`release-type: simple` does not touch `Cargo.lock`. If CI builds with `--locked`,
+the release PR fails until the lockfile matches the bumped version. Add one
+`toml` extra-file per workspace member that inherits the version, so the release
+PR carries the lockfile edit itself:
+
+```json
+{
+  "type": "toml",
+  "path": "Cargo.lock",
+  "jsonpath": "$.package[?(@.name==='<crate>' || @.name.value==='<crate>')].version"
+}
+```
+
+With too many members to list, use a lock-sync job on the release branch
+(`release-please--branches--main` by default) instead: run
+`cargo update --workspace`, commit `Cargo.lock`, and push with the release token
+so the commit triggers CI on the release PR.
+
+
+### Downstream Workflows on the Release Tag
+
+A tag or release created with `GITHUB_TOKEN` starts no other workflow. A
+release build that listens on `push: tags` or `release: published` (binary
+dist, container publish) therefore never runs if release-please used
+`GITHUB_TOKEN`. Whenever anything listens on the tag, release-please needs the
+App token (or PAT) — see [Token Configuration](#token-configuration).
+
+
+### Immutable Releases: Draft, Attach, Publish
+
+With GitHub [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+enabled, assets cannot be added to a release after it is published. An upload
+step triggered by `release: published` therefore fails, and anything after it
+in the job, such as a store or registry publish, is skipped. Follow GitHub's
+recommended order instead: create a draft, attach the assets, then publish.
+
+```json
+{
+  "packages": { ".": { "release-type": "node" } },
+  "draft": true,
+  "force-tag-creation": true
+}
+```
+
+- `force-tag-creation` is required with `draft`. GitHub creates no tag for a
+  draft until it is published, so without it release-please cannot find the
+  previous release on its next run.
+- Gate an asset job in the release-please workflow on
+  `release_created == 'true'`. It builds from `tag_name`, uploads to the draft,
+  runs any external publish, and finally publishes the draft
+  (`gh release edit <tag> --draft=false`).
+- A release that stays in draft means that job did not finish. Retry it with
+  **Re-run failed jobs**. A full re-run recomputes `release_created`, finds
+  nothing new to release, and skips the job. Any re-run replays the workflow
+  file from the original commit, so a fix merged since then does not apply.
+  Rebuild from a new `workflow_dispatch` run instead.
+- To rebuild an already-published release, a `workflow_dispatch` run with a
+  `tag` input can build it, but the assets can only go to a run artifact.
 
 
 ## Project Type Variations
 
 | Project type | release-type | Updates |
 |--------------|--------------|---------|
-| Node.js frontend/backend | `node` (+ `node-workspace` plugin) | `package.json` version field |
-| Python service | `python` | `pyproject.toml` version field, `__version__` in code |
+| Node.js frontend/backend | `node` (+ `node-workspace` plugin for npm workspaces) | `package.json` version field |
+| Python service | `python` | `pyproject.toml` version field, `__version__` in code; `uv.lock` via a `toml` extra-file (`git-plugin:release-please-configuration`) |
+| Rust crate | `rust` | `Cargo.toml` and `Cargo.lock` |
+| Go module | `go` | `CHANGELOG.md` only; the version is the tag |
 | Infrastructure (Helm) | `helm` | `Chart.yaml` version field |
 | Multi-package repo | per-package `component` + root `include-component-in-tag: true` | See `git-plugin:release-please-configuration` for the full monorepo strategy |
 
@@ -3309,7 +3608,7 @@ stays clean. Two accepted patterns:
 
 | Pattern | How | When |
 |---------|-----|------|
-| **GitHub App token (preferred)** | `actions/create-github-app-token` → `app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}`, `private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}`, passed as `token: ${{ steps.app-token.outputs.token }}` | laurigates org standard — credentials are gitops-provisioned on `release_please = true` repos |
+| **GitHub App token (preferred)** | `actions/create-github-app-token` → `client-id: ${{ vars.RELEASE_PLEASE_CLIENT_ID }}`, `private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}`, passed as `token: ${{ steps.app-token.outputs.token }}` | laurigates org standard — credentials are gitops-provisioned on `release_please = true` repos |
 | **PAT (legacy)** | `token: ${{ secrets.MY_RELEASE_PLEASE_TOKEN }}` | Where the GitHub App isn't set up |
 
 A workflow already using the App-token pattern is compliant — do not flag it
@@ -3325,10 +3624,16 @@ to switch to `MY_RELEASE_PLEASE_TOKEN`.
 | FAIL | Missing required files or invalid configuration |
 
 1. **Workflow**: action version v5 (warn if older); token from a secret,
-   never hardcoded; triggers on `push` to `main`
-2. **Config**: valid release-type (`node`, `python`, `helm`, `simple`);
+   never hardcoded; triggers on `push` to `main`. v5's one breaking change
+   (5.0.0, 2026-04-22) is the move to the node24 runtime: inputs and outputs
+   are unchanged, so `@v4` → `@v5` is a ref bump, but a self-hosted runner
+   must be new enough to run node24 actions.
+2. **Config**: valid release-type (`node`, `python`, `rust`, `go`, `helm`, `simple`, or another type
+   release-please registers);
    changelog-sections include at least `feat` and `fix`
-3. **Manifest**: valid JSON; packages match the config
+3. **Manifest**: valid JSON; packages match the config; a `0.0.0` entry
+   with no release tag and no `initial-version` in the config FAILs (the
+   first release would be `1.0.0`)
 
 
 ## Protected Files
@@ -3351,8 +3656,8 @@ Release-please manages these automatically — never edit them manually:
 
 ## Installation Steps
 
-1. Create workflow, config, and manifest files (templates above)
-2. Provide the release token — preferred: `RELEASE_PLEASE_APP_ID` variable +
+1. Create workflow, config, and manifest files ([§ Standard Templates](#standard-templates))
+2. Provide the release token — preferred: `RELEASE_PLEASE_CLIENT_ID` variable +
    `RELEASE_PLEASE_PRIVATE_KEY` secret (gitops provisions these on
    `release_please = true` repos); legacy: `MY_RELEASE_PLEASE_TOKEN` secret
 3. Ensure pre-commit has the conventional-pre-commit hook
@@ -3365,6 +3670,8 @@ Release-please manages these automatically — never edit them manually:
 | Release PR not created | Conventional commit format; workflow permissions; token has write access |
 | Version not updated | Manifest is valid JSON; release-type matches project; release-please logs in Actions |
 | CI not running on release PR | Token must be a dedicated release token (App token or PAT), not `GITHUB_TOKEN` |
+| Asset upload fails on a published release; later publish steps skipped | Immutable releases are on — use `draft: true` + `force-tag-creation` (see [§ Immutable Releases](#immutable-releases-draft-attach-publish)) |
+| Release stuck in draft | The asset/publish job did not finish — **Re-run failed jobs**, not a full re-run |
 
 ---
 
@@ -3407,8 +3714,8 @@ Check the Dockerfile against these standards:
 
 | Check | Standard | Severity |
 |-------|----------|----------|
-| Build base | `node:24-alpine` (LTS) | WARN if other |
-| Runtime base | `nginx:1.30-alpine` | WARN if other |
+| Build base | An LTS Node on Alpine (`node:26-alpine`) | WARN if other |
+| Runtime base | `nginxinc/nginx-unprivileged:1.30-alpine` | WARN if other |
 | Multi-stage | Required | FAIL if missing |
 | HEALTHCHECK | Required | FAIL if missing |
 | Non-root user | Required | FAIL if missing |
@@ -3424,6 +3731,13 @@ Check the Dockerfile against these standards:
 | HEALTHCHECK | Required | FAIL if missing |
 | Non-root user | Required | FAIL if missing |
 | OCI Labels | Required for GHCR integration | WARN if missing |
+
+For Go and Rust, apply the Python table with the project's own base image. In a
+`scratch` or distroless runtime stage, report a missing HEALTHCHECK as SKIP
+unless the binary has a probe mode.
+
+The non-root check reads the **final** stage. A `USER` line in a build stage
+does not count, and neither does `USER root` or `USER 0`.
 
 **OCI Container Labels:**
 
@@ -3470,7 +3784,7 @@ If `--check-only`, stop here.
 
 If `--fix` flag is set or user confirms:
 
-1. **Missing Dockerfile**: Create from standard template (see Standard Templates below)
+1. **Missing Dockerfile**: Create it from the matching template in 
 2. **Missing HEALTHCHECK**: Add standard healthcheck
 3. **Missing multi-stage**: Suggest restructure (manual fix needed)
 4. **Outdated base images**: Update FROM lines
@@ -3484,18 +3798,65 @@ Update `.project-standards.yaml`:
 ```yaml
 components:
   dockerfile: "2025.1"
+checked:
+  dockerfile: "[YYYY-MM-DD]"
 ```
 
 
 ## Standard Templates
 
+Copy the template for the project type from :
+frontend (Node build, unprivileged nginx runtime, server config), Python
+service, or Go. Each one passes the checks in Step 3.
 
-### Frontend (Node/Vite/nginx)
+
+### Trivy Gate Fails on a CVE Debian Already Fixed
+
+A Debian-based tag (`python:3.x-slim`) can lag a package fix Debian has
+already published, and a Trivy gate with `--ignore-unfixed` still fails on it.
+Upgrade packages in the runtime stage, before `USER` (it needs root):
 
 ```dockerfile
-FROM node:24-alpine AS build
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+```
 
-ARG SENTRY_AUTH_TOKEN
+Verify the rebuilt image with the gate's own scope:
+
+```bash
+trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 <image>
+```
+
+A bare `trivy image` also runs the secret scanner, which can flag strings
+inside installed packages (docstrings in the `anthropic` SDK read as GCP
+service-account keys). Those findings are outside a vuln-only gate.
+
+> Evidence (2026-11-10, telegram-ingest v0.1.1): `python:3.12-slim-trixie`
+> still had `zlib1g 1:1.3.dfsg+really1.3.1-1+b1` (CVE-2026-76844,
+> CVE-2026-85091); Debian's fix is `+deb13u1`. The upgrade step cleared the
+> gate (telegram-ingest#29).
+
+
+## Notes
+
+- Node 26 is Active LTS since October 2026; Node 24 is in maintenance
+- The nginx Alpine variant is preferred over the Debian one
+- HEALTHCHECK serves Docker and Compose. Kubernetes ignores it, so the pod spec needs its own liveness and readiness probes
+- Build caching significantly improves CI/CD speed
+- Non-root user is mandatory for production containers
+
+
+# configure-dockerfile Reference
+
+Dockerfile templates for `/configure:dockerfile` and `/configure:container`.
+Replace `OWNER/REPO`, the vendor, the port and the health path with the
+project's own.
+
+
+## Frontend (Node build, nginx runtime)
+
+```dockerfile
+FROM node:26-alpine AS build
+
 ARG VITE_SENTRY_DSN
 
 WORKDIR /app
@@ -3506,9 +3867,10 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 COPY . .
 RUN --mount=type=cache,target=/root/.npm \
     --mount=type=cache,target=/app/node_modules/.vite \
+    --mount=type=secret,id=sentry_auth_token,env=SENTRY_AUTH_TOKEN \
     npm run build
 
-FROM nginx:1.30-alpine
+FROM nginxinc/nginx-unprivileged:1.30-alpine
 
 
 # OCI labels for GHCR integration
@@ -3529,21 +3891,61 @@ LABEL org.opencontainers.image.version="${VERSION}" \
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx/default.conf.template /etc/nginx/templates/
 
-EXPOSE 80
+USER 101
+
+EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost/health || exit 1
+  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/health || exit 1
 ```
 
+`nginx/default.conf.template` (nginx renders it into `conf.d/default.conf` at
+start; only defined environment variables are substituted, so `$uri` survives):
 
-### Python Service
+```nginx
+server {
+    listen 8080;
+    root /usr/share/nginx/html;
+
+    location = /health {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+```
+
+- **Why the unprivileged image.** The official `nginx` image starts as root:
+  its `conf.d` is root-owned, so with another `USER` the entrypoint reports it
+  as not writable and skips the template, and its pid file is in `/run`.
+  `nginxinc/nginx-unprivileged` runs as UID 101, listens on 8080 and keeps its
+  pid and temp files in `/tmp`.
+- **`npm ci` installs devDependencies on purpose.** The build needs them; the
+  runtime stage copies only `dist`, so they never reach the final image.
+- **Secrets are mounted, not passed as `ARG`.** A build arg is recorded in the
+  image history. Build with
+  `docker build --secret id=sentry_auth_token,env=SENTRY_AUTH_TOKEN .`, or the
+  `secrets:` input of `docker/build-push-action`. `VITE_*` values end up in the
+  browser bundle anyway, so an `ARG` is fine for those.
+- **The health check uses `127.0.0.1`.** `localhost` can resolve to `::1`, and
+  this server listens on IPv4 only.
+
+
+## Python Service
 
 ```dockerfile
 FROM python:3.14-slim AS builder
 
 WORKDIR /app
+
+RUN pip install --no-cache-dir uv
+
 COPY pyproject.toml uv.lock ./
-RUN pip install uv && uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --no-install-project
 
 FROM python:3.14-slim
 
@@ -3561,30 +3963,71 @@ LABEL org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.revision="${VCS_REF}"
 
-RUN useradd --create-home appuser
-USER appuser
+RUN groupadd -g 1001 appgroup && \
+    useradd -u 1001 -g appgroup -s /bin/false appuser
+
 WORKDIR /app
 
 COPY --from=builder /app/.venv /app/.venv
-COPY --chown=appuser:appuser . .
+COPY --chown=appuser:appgroup . .
 
-ENV PATH="/app/.venv/bin:$PATH"
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+USER 1001
+
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:8000/health || exit 1
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" || exit 1
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 ```
 
+- **`--no-install-project`** installs only the dependencies. Without it,
+  `uv sync` also builds the project itself when `pyproject.toml` has a
+  `[build-system]`, and fails because the source is not copied yet. The
+  template runs the app from the copied source.
+- **The health check uses Python** because `python:*-slim` ships neither `curl`
+  nor `wget`.
 
-## Notes
 
-- Node 24 is current Active LTS (Node 22 in maintenance)
-- nginx:1.30-alpine preferred over debian variant
-- HEALTHCHECK is critical for Kubernetes liveness probes
-- Build caching significantly improves CI/CD speed
-- Non-root user is mandatory for production containers
+## Go (scratch)
+
+```dockerfile
+FROM golang:1.26-alpine AS builder
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /app/server ./cmd/server
+
+FROM scratch
+
+LABEL org.opencontainers.image.source="https://github.com/OWNER/REPO" \
+      org.opencontainers.image.description="Production Go service" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.vendor="Your Organization"
+
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+
+COPY --from=builder /app/server /server
+
+USER 1001:1001
+
+EXPOSE 8080
+
+ENTRYPOINT ["/server"]
+```
+
+`scratch` has no shell or `wget`, so a `HEALTHCHECK` can only run the binary
+itself. Add one when the server has a probe mode
+(`HEALTHCHECK CMD ["/server", "-healthcheck"]`); otherwise report HEALTHCHECK as
+SKIP and rely on the orchestrator's probes.
 
 ---
 
@@ -3654,7 +4097,7 @@ Read the Sentry initialization files and check against the compliance tables in 
 1. DSN comes from environment variables (not hardcoded)
 2. Tracing sample rate is configured (different for prod vs dev)
 3. Source maps are enabled (frontend/Next.js)
-4. Init location is correct (Node.js: before other imports)
+4. Init location is correct (Node.js: loaded with `--import`)
 5. Framework integration is enabled (Python)
 
 **Additional checks for Next.js projects:**
@@ -3663,13 +4106,14 @@ Read the Sentry initialization files and check against the compliance tables in 
 7. `src/instrumentation-client.ts` exists with client-side Sentry init
 8. `sentry.server.config.ts` and `sentry.edge.config.ts` exist at project root
 9. `next.config.mjs` wraps config with `withSentryConfig()`
-10. Tunnel route configured (`tunnelRoute: "/monitoring"`)
-11. Source maps hidden and deleted after upload (`hideSourceMaps`, `deleteSourcemapsAfterUpload`)
+10. Tunnel configured (`tunnel: true` in the client init, `serveTunnelIntegration()` in the server and edge inits)
+11. Client source maps deleted after upload (`sourcemaps.delete` is not `false`)
 12. `@sentry/profiling-node` listed in `serverExternalPackages`
-13. Error boundaries exist (`src/app/error.tsx`, `src/app/global-error.tsx`)
-14. Structured logging enabled (`enableLogs: true`)
-15. Sensitive header stripping in `beforeSend`
-16. Transaction filtering in `beforeSendTransaction` (drop health checks, static assets)
+13. Browser profiling has its `Document-Policy: js-profiling` response header; without it the browser refuses to start the profiler
+14. Error boundaries exist (`src/app/error.tsx`, `src/app/global-error.tsx`)
+15. `dataCollection` is set on purpose, and no option that v11 removed is left (`sendDefaultPii`, `enableLogs`, `hideSourceMaps`)
+16. Sensitive header stripping in `beforeSend`
+17. Trace filtering with `ignoreSpans` (drop health checks, static assets); `beforeSendTransaction` never runs in v11
 
 
 ### Step 4: Run security checks
@@ -3696,7 +4140,7 @@ If `--check-only`, stop here.
 ### Step 6: Apply fixes (if --fix or user confirms)
 
 1. **Missing SDK**: Add appropriate Sentry SDK to dependencies
-2. **Missing Vite plugin**: Add `@sentry/vite-plugin` for source maps
+2. **Missing Vite plugin**: Add `@sentry/vite-plugin` for source maps, last in the `plugins` array
 3. **Missing config file**: Create Sentry initialization file using templates from 
 4. **Hardcoded DSN**: Replace with environment variable reference
 5. **Missing sample rates**: Add recommended sample rates
@@ -3722,6 +4166,8 @@ project_type: "<detected>"
 last_configured: "<timestamp>"
 components:
   sentry: "2025.1"
+checked:
+  sentry: "[YYYY-MM-DD]"
 ```
 
 
@@ -3767,18 +4213,19 @@ For detailed configuration check tables, initialization templates, and CI/CD wor
 | Edge config | `sentry.edge.config.ts` at root | WARN if missing |
 | Instrumentation hook | `src/instrumentation.ts` with `register()` | FAIL if missing |
 | Client instrumentation | `src/instrumentation-client.ts` | FAIL if missing |
-| withSentryConfig | `next.config.mjs` wraps with `withSentryConfig()` | FAIL if missing |
-| Tunnel route | `tunnelRoute: "/monitoring"` | WARN if missing |
-| Source maps hidden | `hideSourceMaps: true` | WARN if exposed |
-| Source maps deleted | `deleteSourcemapsAfterUpload: true` | WARN if retained |
+| withSentryConfig | `next.config.mjs` wraps with `withSentryConfig()` from `@sentry/nextjs/config` | FAIL if missing |
+| Tunnel | `tunnel: true` in the client init + `serveTunnelIntegration()` in the server and edge inits | WARN if missing |
+| Source maps deleted | `sourcemaps: { delete: true }` | WARN if `false` |
+| Data collection | `dataCollection` set on purpose; unset sends user info, HTTP bodies and query data | WARN if missing |
+| Removed v10 options | No `sendDefaultPii`, `enableLogs`, `hideSourceMaps`, `disableLogger` | WARN if present |
 | Tracing | `tracesSampleRate` set (prod ≤ 0.2) | WARN if missing/high |
 | Profiling (server) | `@sentry/profiling-node` + `nodeProfilingIntegration()` | INFO (optional) |
-| Profiling (client) | `browserProfilingIntegration()` | INFO (optional) |
+| Profiling (client) | `browserProfilingIntegration()` + `Document-Policy: js-profiling` response header | INFO (optional); WARN if the header is missing |
 | Session replay | `replayIntegration()` | INFO (optional) |
-| Structured logging | `enableLogs: true` | INFO (optional) |
+| Structured logging | `Sentry.logger.*` calls or a logging integration (v11 has no `enableLogs`) | INFO (optional) |
 | Error boundaries | `src/app/error.tsx` + `src/app/global-error.tsx` | WARN if missing |
 | Sensitive header stripping | `beforeSend` removes auth/cookie headers | WARN if missing |
-| Transaction filtering | `beforeSendTransaction` drops health/static | INFO (recommended) |
+| Trace filtering | `ignoreSpans` drops health/static (`beforeSendTransaction` never runs in v11) | INFO (recommended) |
 | External packages | `@sentry/profiling-node` in `serverExternalPackages` | FAIL if profiling used |
 | Container build skip | `NEXT_PUBLIC_SENTRY_SKIP_BUILD` support | INFO (for Docker) |
 | User identity sync | Component calling `Sentry.setUser()` | INFO (optional) |
@@ -3802,7 +4249,7 @@ For detailed configuration check tables, initialization templates, and CI/CD wor
 | Check | Standard | Severity |
 |-------|----------|----------|
 | DSN from env | `process.env.SENTRY_DSN` | FAIL if hardcoded |
-| Init location | Before other imports | WARN if late |
+| Init location | Loaded with `node --import ./instrument.js` | WARN if late or `--require` |
 | Tracing | `tracesSampleRate` set | WARN if missing |
 | Profiling | Profiling integration | INFO (optional) |
 | Release | Auto-set by CI/CD | WARN if missing |
@@ -3877,12 +4324,14 @@ Sentry.init({
 
   tracesSampleRate: isProduction ? 0.1 : 1.0,
 
+  // Everything is collected by default; turn off what you don't need
+  dataCollection: { userInfo: false, httpBodies: [], databaseQueryData: false },
+
   // Profiling
   profileSessionSampleRate: 1.0,
   profileLifecycle: "trace",
 
-  // Structured logging
-  enableLogs: true,
+  // Structured logging (sent whenever Sentry.logger is used)
   beforeSendLog(log) {
     if (isProduction && (log.level === "trace" || log.level === "debug")) {
       return null // Drop verbose logs in production
@@ -3894,6 +4343,8 @@ Sentry.init({
     Sentry.httpIntegration(),
     Sentry.onUnhandledRejectionIntegration(),
     nodeProfilingIntegration(),
+    // Answers the browser SDK's `tunnel: true` requests
+    Sentry.serveTunnelIntegration(),
   ],
 
   // Strip sensitive headers
@@ -3907,18 +4358,8 @@ Sentry.init({
     return event
   },
 
-  // Drop low-value transactions
-  beforeSendTransaction(event) {
-    const name = event.transaction
-    if (
-      name?.startsWith("GET /api/health") ||
-      name?.startsWith("GET /monitoring") ||
-      name?.startsWith("GET /_next/")
-    ) {
-      return null
-    }
-    return event
-  },
+  // Drop low-value traces: matching the root span drops everything under it
+  ignoreSpans: [{ name: /^GET \/(api\/health|_next\/)/, op: "http.server" }],
 
   initialScope: {
     tags: {
@@ -3941,7 +4382,7 @@ Sentry.init({
   release: process.env.NEXT_PUBLIC_APP_VERSION,
   environment: process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV,
   tracesSampleRate: process.env.NODE_ENV === "production" ? 0.1 : 1.0,
-  enableLogs: true,
+  integrations: [Sentry.serveTunnelIntegration()],
   initialScope: {
     tags: { runtime: "edge" },
   },
@@ -3972,8 +4413,8 @@ Sentry.init({
   profileSessionSampleRate: 1.0,
   profileLifecycle: "trace",
 
-  // Structured logging
-  enableLogs: true,
+  // Send events through this app's own server, past ad blockers
+  tunnel: true,
 
   integrations: [
     Sentry.replayIntegration({ maskAllText: true, blockAllMedia: true }),
@@ -4024,17 +4465,17 @@ export const onRequestError = Sentry.captureRequestError
 
 ```javascript
 // next.config.mjs
-import { withSentryConfig } from "@sentry/nextjs"
+import { withSentryConfig } from "@sentry/nextjs/config"
 
 const nextConfig = {
   // Keep @sentry/profiling-node unbundled (native bindings)
   serverExternalPackages: ["@sentry/profiling-node"],
-
+  // Browser profiling does not start without this header
   async headers() {
     return [
       {
-        source: "/monitoring",
-        headers: [{ key: "Cache-Control", value: "no-store" }],
+        source: "/:path*",
+        headers: [{ key: "Document-Policy", value: "js-profiling" }],
       },
     ]
   },
@@ -4045,16 +4486,11 @@ const sentryOptions = {
   project: process.env.SENTRY_PROJECT,
   authToken: process.env.SENTRY_AUTH_TOKEN,
   silent: !process.env.CI,
-  disableServerWebpackPlugin: process.env.NODE_ENV !== "production",
-  disableClientWebpackPlugin: process.env.NODE_ENV !== "production",
-  disableLogger: true,
-  hideSourceMaps: true,
   release: {
-    name: version,
+    name: process.env.NEXT_PUBLIC_APP_VERSION,
     setCommits: { auto: true, ignoreMissing: true },
   },
-  tunnelRoute: "/monitoring",
-  sourcemaps: { deleteSourcemapsAfterUpload: true },
+  sourcemaps: { delete: true }, // delete client source maps after the upload
 }
 
 // Skip Sentry plugin during container builds (saves ~1GB memory)
@@ -4135,7 +4571,7 @@ export function SentryUserIdentity() {
   useEffect(() => {
     if (session?.user) {
       Sentry.setUser({
-        id: session.user.id,
+        id: session.user.id, // Auth.js omits `id` unless your session callback adds it
         email: session.user.email ?? undefined,
         username: session.user.name ?? undefined,
       })
@@ -4243,6 +4679,27 @@ export function initSentry(app: App) {
 }
 ```
 
+```typescript
+// vite.config.ts
+import { sentryVitePlugin } from '@sentry/vite-plugin'
+import { defineConfig } from 'vite'
+
+export default defineConfig({
+  plugins: [
+    // framework plugin here; Sentry goes last
+    sentryVitePlugin({
+      org: process.env.SENTRY_ORG,
+      project: process.env.SENTRY_PROJECT,
+      authToken: process.env.SENTRY_AUTH_TOKEN,
+    }),
+  ],
+})
+```
+
+With `build.sourcemap` unset, the plugin generates hidden source maps, uploads
+them and deletes them from the output. If you set `build.sourcemap` yourself,
+add `sourcemaps: { delete: true }`, or the maps ship with the app.
+
 
 ### Python
 
@@ -4265,7 +4722,7 @@ def init_sentry():
 ### Node.js
 
 ```javascript
-// instrument.js (must be first import)
+// instrument.js (run as: node --import ./instrument.js app.js)
 import * as Sentry from '@sentry/node'
 
 Sentry.init({
@@ -4284,7 +4741,7 @@ Sentry.init({
 
 ```yaml
 - name: Create Sentry Release
-  uses: getsentry/action-release@v3
+  uses: getsentry/action-release@v3.9.2
   env:
     SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     SENTRY_ORG: your-org
