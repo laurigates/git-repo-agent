@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "claude-agent-sdk==0.2.200",
+    "claude-agent-sdk==0.2.205",
     "rich==15.0.0",
     "typer==0.29.5",
 ]
